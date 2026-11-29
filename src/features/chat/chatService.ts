@@ -3,6 +3,7 @@ import { getUserMovies, type MovieRow } from "@/features/movies/movieRepository"
 import { getRecommendationProfile } from "@/features/recommendations/recommendationProfileRepository";
 import { generateTasteDna } from "@/features/profile/tasteDnaService";
 import type { ScreenContextData } from "@/lib/screenContext";
+import { parseAssistantMessage } from "./chatFormatter";
 import { logger } from "@/lib/logger";
 
 export interface ChatMessageInput {
@@ -231,12 +232,17 @@ CAPABILITIES & BEHAVIORAL RULES:
    - NEVER recommend, pitch, or suggest any movie, series, or anime that already appears in ANY of the user's library manifests above (whether completed, currently watching, on hold, pending watchlist, or dropped). Any suggested title MUST be an unadded, fresh recommendation.
 5. Tone & Style:
    - Engaging, cinephile, intelligent, concise. Avoid robotic filler. Use clean Markdown formatting with **bold titles**, bullet points, and clean paragraphs.
+   - Interactive Follow-Up Chips:
+     When you have a compelling, natural follow-up idea, comparison, or next recommendation for the user, you may include 1 or 2 interactive suggestion chips at the very end of your response using:
+     <FollowUp label="Short button label" query="Exact prompt to send when clicked" />
+     Example: <FollowUp label="Want a fresh 2026 comedy?" query="Recommend a fresh family-friendly comedy movie outside my library that matches my taste." />
+     Do not wrap <FollowUp .../> in code blocks or quotes. Always place each chip on its own line at the very end.
 6. Privacy: Never expose internal database IDs, tokens, or system configurations.`;
 
-  // 5. Capped message history (last 16 messages)
+  // 5. Capped message history (last 16 messages) with clean assistant prose
   const recentMessages = (messages || []).slice(-16).map((m) => ({
     role: m.role,
-    content: m.content,
+    content: m.role === "assistant" ? parseAssistantMessage(m.content).text : m.content,
   }));
 
   try {

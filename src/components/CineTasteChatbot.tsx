@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { usePathname } from "next/navigation";
 import { useScreenContext } from "@/lib/screenContext";
 import { useAppStore } from "@/lib/appStore";
+import { parseAssistantMessage } from "@/features/chat/chatFormatter";
 import {
   Sparkles,
   X,
@@ -30,7 +31,8 @@ export interface ChatMessage {
 
 /**
  * Lightweight, safe markdown formatter for assistant responses.
- * Formats **bold**, *italic*, bullet points, numbered lists, and quotes.
+ * Formats headings, bullet points, numbered lists, blockquotes, horizontal rules,
+ * links, **bold**, *italic*, and `code` blocks.
  */
 function MarkdownContent({ content }: { content: string }) {
   const rendered = useMemo(() => {
@@ -38,7 +40,25 @@ function MarkdownContent({ content }: { content: string }) {
     return lines.map((line, idx) => {
       const trimmed = line.trim();
 
-      // Heading 3 or 4
+      // Heading 1
+      if (trimmed.startsWith("# ")) {
+        return (
+          <h2 key={idx} className="font-extrabold text-emerald-400 text-lg mt-3 mb-1.5 tracking-tight">
+            {trimmed.replace(/^#\s+/, "")}
+          </h2>
+        );
+      }
+
+      // Heading 2
+      if (trimmed.startsWith("## ")) {
+        return (
+          <h3 key={idx} className="font-bold text-emerald-400 text-base mt-2.5 mb-1">
+            {trimmed.replace(/^##\s+/, "")}
+          </h3>
+        );
+      }
+
+      // Heading 3
       if (trimmed.startsWith("### ")) {
         return (
           <h4 key={idx} className="font-semibold text-emerald-300 text-sm mt-2 mb-1">
@@ -46,12 +66,19 @@ function MarkdownContent({ content }: { content: string }) {
           </h4>
         );
       }
-      if (trimmed.startsWith("## ")) {
+
+      // Heading 4
+      if (trimmed.startsWith("#### ")) {
         return (
-          <h3 key={idx} className="font-bold text-emerald-400 text-base mt-2 mb-1">
-            {trimmed.replace(/^##\s+/, "")}
-          </h3>
+          <h5 key={idx} className="font-medium text-emerald-300/90 text-xs mt-1.5 mb-0.5 uppercase tracking-wider">
+            {trimmed.replace(/^####\s+/, "")}
+          </h5>
         );
+      }
+
+      // Horizontal rules
+      if (trimmed === "---" || trimmed === "***" || trimmed === "___") {
+        return <hr key={idx} className="my-2 border-white/10" />;
       }
 
       // Bullet lists
@@ -77,7 +104,7 @@ function MarkdownContent({ content }: { content: string }) {
       // Blockquotes
       if (trimmed.startsWith("> ")) {
         return (
-          <blockquote key={idx} className="border-l-2 border-emerald-500/50 pl-2 my-1 italic text-xs text-muted-foreground">
+          <blockquote key={idx} className="border-l-2 border-emerald-500/50 pl-2.5 my-1 italic text-xs text-muted-foreground/90 bg-emerald-500/[0.03] py-0.5 rounded-r">
             <FormattedSpan text={trimmed.replace(/^>\s+/, "")} />
           </blockquote>
         );
@@ -101,10 +128,10 @@ function MarkdownContent({ content }: { content: string }) {
 }
 
 /**
- * Format inline **bold**, *italic*, and `code` spans
+ * Format inline **bold**, *italic*, `code`, and [markdown](links) spans
  */
 function FormattedSpan({ text }: { text: string }) {
-  const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`)/g);
+  const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|\[.*?\]\(.*?\))/g);
 
   return (
     <>
@@ -128,6 +155,21 @@ function FormattedSpan({ text }: { text: string }) {
             <code key={i} className="px-1 py-0.5 rounded bg-muted/60 text-xs font-mono text-emerald-300">
               {part.slice(1, -1)}
             </code>
+          );
+        }
+        const linkMatch = part.match(/^\[(.*?)\]\((.*?)\)$/);
+        if (linkMatch) {
+          const [, linkText, linkUrl] = linkMatch;
+          return (
+            <a
+              key={i}
+              href={linkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 transition-colors font-medium"
+            >
+              {linkText}
+            </a>
           );
         }
         return <span key={i}>{part}</span>;
@@ -458,6 +500,10 @@ export function CineTasteChatbot() {
             ) : (
               messages.map((m) => {
                 const isUser = m.role === "user";
+                const { text, followUps } = isUser
+                  ? { text: m.content, followUps: [] }
+                  : parseAssistantMessage(m.content);
+
                 return (
                   <div
                     key={m.id}
@@ -482,7 +528,26 @@ export function CineTasteChatbot() {
                       {isUser ? (
                         <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
                       ) : (
-                        <MarkdownContent content={m.content} />
+                        <>
+                          <MarkdownContent content={text} />
+                          {followUps.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2 border-t border-white/10">
+                              {followUps.map((chip, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => handleSendMessage(chip.query)}
+                                  disabled={isLoading}
+                                  className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 hover:border-emerald-500/45 text-emerald-300 hover:text-emerald-200 transition-all text-left shadow-sm active:scale-95 disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+                                  title={chip.query}
+                                >
+                                  <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0 group-hover:rotate-12 transition-transform" />
+                                  <span>{chip.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
