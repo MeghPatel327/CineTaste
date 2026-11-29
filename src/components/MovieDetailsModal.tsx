@@ -259,29 +259,43 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
   useEffect(() => {
     if (isOpen && tmdbId) {
       const cacheKey = `${type}_${tmdbId}`;
-      if (detailsCache.has(cacheKey)) {
+      const hasCached = detailsCache.has(cacheKey);
+      // Show cached data instantly so the user sees content immediately
+      if (hasCached) {
         setData(detailsCache.get(cacheKey));
         setLoading(false);
         setError(false);
-      } else {
-        fetchDetails(cacheKey);
       }
+      // Always revalidate from API so inLibrary / libraryData are never stale.
+      // If cache was available, skip the loading spinner (stale-while-revalidate).
+      revalidateDetails(cacheKey, hasCached);
     } else {
       setData(null);
     }
-  }, [isOpen, tmdbId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, tmdbId, type]);
 
   const fetchDetails = async (cacheKey: string) => {
     setLoading(true);
     setError(false);
+    return revalidateDetails(cacheKey, false);
+  };
+
+  const revalidateDetails = async (cacheKey: string, skipLoadingSpinner: boolean) => {
+    if (!skipLoadingSpinner) {
+      setLoading(true);
+      setError(false);
+    }
     try {
       const res = await fetch(`/api/movies/tmdb/${tmdbId}?type=${type}`);
       if (!res.ok) throw new Error("Failed");
       const json = await res.json();
       detailsCache.set(cacheKey, json.data);
       setData(json.data);
+      setError(false);
     } catch {
-      setError(true);
+      // Only show error if we have no cached data at all
+      if (!skipLoadingSpinner) setError(true);
     } finally {
       setLoading(false);
     }
