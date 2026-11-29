@@ -139,10 +139,7 @@ function FormattedSpan({ text }: { text: string }) {
       {tokens.map((token, i) => {
         if (token.type === "bold-italic") {
           return (
-            <strong
-              key={i}
-              className="font-semibold text-emerald-300 bg-emerald-500/[0.12] px-1 py-0.5 rounded-[4px] border border-emerald-500/20 shadow-sm"
-            >
+            <strong key={i} className="font-bold text-emerald-400">
               <em className="italic">{token.content}</em>
             </strong>
           );
@@ -150,10 +147,7 @@ function FormattedSpan({ text }: { text: string }) {
 
         if (token.type === "bold") {
           return (
-            <strong
-              key={i}
-              className="font-semibold text-emerald-300 bg-emerald-500/[0.12] px-1 py-0.5 rounded-[4px] border border-emerald-500/20 shadow-sm"
-            >
+            <strong key={i} className="font-bold text-emerald-400">
               {token.content}
             </strong>
           );
