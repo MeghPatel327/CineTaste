@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { usePathname } from "next/navigation";
 import { useScreenContext } from "@/lib/screenContext";
 import { useAppStore } from "@/lib/appStore";
-import { parseAssistantMessage } from "@/features/chat/chatFormatter";
+import { parseAssistantMessage, tokenizeInlineMarkdown } from "@/features/chat/chatFormatter";
 import {
   Sparkles,
   X,
@@ -44,7 +44,7 @@ function MarkdownContent({ content }: { content: string }) {
       if (trimmed.startsWith("# ")) {
         return (
           <h2 key={idx} className="font-extrabold text-emerald-400 text-lg mt-3 mb-1.5 tracking-tight">
-            {trimmed.replace(/^#\s+/, "")}
+            <FormattedSpan text={trimmed.replace(/^#\s+/, "")} />
           </h2>
         );
       }
@@ -53,7 +53,7 @@ function MarkdownContent({ content }: { content: string }) {
       if (trimmed.startsWith("## ")) {
         return (
           <h3 key={idx} className="font-bold text-emerald-400 text-base mt-2.5 mb-1">
-            {trimmed.replace(/^##\s+/, "")}
+            <FormattedSpan text={trimmed.replace(/^##\s+/, "")} />
           </h3>
         );
       }
@@ -62,7 +62,7 @@ function MarkdownContent({ content }: { content: string }) {
       if (trimmed.startsWith("### ")) {
         return (
           <h4 key={idx} className="font-semibold text-emerald-300 text-sm mt-2 mb-1">
-            {trimmed.replace(/^###\s+/, "")}
+            <FormattedSpan text={trimmed.replace(/^###\s+/, "")} />
           </h4>
         );
       }
@@ -71,7 +71,7 @@ function MarkdownContent({ content }: { content: string }) {
       if (trimmed.startsWith("#### ")) {
         return (
           <h5 key={idx} className="font-medium text-emerald-300/90 text-xs mt-1.5 mb-0.5 uppercase tracking-wider">
-            {trimmed.replace(/^####\s+/, "")}
+            <FormattedSpan text={trimmed.replace(/^####\s+/, "")} />
           </h5>
         );
       }
@@ -128,51 +128,71 @@ function MarkdownContent({ content }: { content: string }) {
 }
 
 /**
- * Format inline **bold**, *italic*, `code`, and [markdown](links) spans
+ * Robust inline formatter for **bold**, *italic*, `code`, and [markdown](links) spans.
+ * Applies CineTaste's signature emerald green theme highlight to bold elements.
  */
 function FormattedSpan({ text }: { text: string }) {
-  const parts = text.split(/(\*\*.*?\*\*|\*.*?\*|`.*?`|\[.*?\]\(.*?\))/g);
+  const tokens = useMemo(() => tokenizeInlineMarkdown(text), [text]);
 
   return (
     <>
-      {parts.map((part, i) => {
-        if (part.startsWith("**") && part.endsWith("**")) {
+      {tokens.map((token, i) => {
+        if (token.type === "bold-italic") {
           return (
-            <strong key={i} className="font-semibold text-foreground">
-              {part.slice(2, -2)}
+            <strong
+              key={i}
+              className="font-semibold text-emerald-300 bg-emerald-500/[0.12] px-1 py-0.5 rounded-[4px] border border-emerald-500/20 shadow-sm"
+            >
+              <em className="italic">{token.content}</em>
             </strong>
           );
         }
-        if (part.startsWith("*") && part.endsWith("*")) {
+
+        if (token.type === "bold") {
+          return (
+            <strong
+              key={i}
+              className="font-semibold text-emerald-300 bg-emerald-500/[0.12] px-1 py-0.5 rounded-[4px] border border-emerald-500/20 shadow-sm"
+            >
+              {token.content}
+            </strong>
+          );
+        }
+
+        if (token.type === "italic") {
           return (
             <em key={i} className="italic text-foreground/90">
-              {part.slice(1, -1)}
+              {token.content}
             </em>
           );
         }
-        if (part.startsWith("`") && part.endsWith("`")) {
+
+        if (token.type === "code") {
           return (
-            <code key={i} className="px-1 py-0.5 rounded bg-muted/60 text-xs font-mono text-emerald-300">
-              {part.slice(1, -1)}
+            <code
+              key={i}
+              className="px-1.5 py-0.5 rounded bg-muted/60 text-xs font-mono text-emerald-300 border border-emerald-500/20"
+            >
+              {token.content}
             </code>
           );
         }
-        const linkMatch = part.match(/^\[(.*?)\]\((.*?)\)$/);
-        if (linkMatch) {
-          const [, linkText, linkUrl] = linkMatch;
+
+        if (token.type === "link" && token.url) {
           return (
             <a
               key={i}
-              href={linkUrl}
+              href={token.url}
               target="_blank"
               rel="noopener noreferrer"
               className="text-emerald-400 hover:text-emerald-300 underline underline-offset-2 transition-colors font-medium"
             >
-              {linkText}
+              {token.content}
             </a>
           );
         }
-        return <span key={i}>{part}</span>;
+
+        return <span key={i}>{token.content}</span>;
       })}
     </>
   );
