@@ -109,6 +109,11 @@ describe("Agent Timeout, Turn Cache, Retry Idempotency & Partial Success", () =>
           idempotencyStore[idx] = { ...idempotencyStore[idx], ...body };
           return new Response(JSON.stringify(idempotencyStore[idx]), { status: 200 });
         }
+        if (method === "DELETE") {
+          const rowId = Number(new URL(urlStr).pathname.split("/").filter(Boolean).at(-1));
+          idempotencyStore = idempotencyStore.filter(row => row.id !== rowId);
+          return new Response(null, { status: 204 });
+        }
       }
 
       if (urlStr.includes("/table/999001/")) {

@@ -183,6 +183,11 @@ describe("Agentic Orchestrator (Mocked AI + Mocked Baserow/TMDB)", () => {
           idempotencyStore[idx] = { ...idempotencyStore[idx], ...body };
           return new Response(JSON.stringify(idempotencyStore[idx]), { status: 200 });
         }
+        if (method === "DELETE") {
+          const rowId = Number(new URL(urlStr).pathname.split("/").filter(Boolean).at(-1));
+          idempotencyStore = idempotencyStore.filter(row => row.id !== rowId);
+          return new Response(null, { status: 204 });
+        }
       }
 
       if (urlStr.includes("/table/999001/")) {
@@ -361,10 +366,10 @@ describe("Agentic Orchestrator (Mocked AI + Mocked Baserow/TMDB)", () => {
       username: "alice",
       role: "user",
     });
-    assert.equal(repeated.toolExecutions.length, 0);
+    assert.equal(repeated.toolExecutions[0].executionId, confirmed.toolExecutions[0].executionId);
   });
 
-  test("bounded execution loop stops after MAX_STEPS without infinite loop", async () => {
+  test("detects a repeated ineffective tool loop without a task-wide step cap", async () => {
     let calls = 0;
     const infiniteToolChat = async () => {
       calls++;
@@ -380,8 +385,8 @@ describe("Agentic Orchestrator (Mocked AI + Mocked Baserow/TMDB)", () => {
       chatFn: infiniteToolChat,
     });
 
-    assert.equal(calls, 5);
-    assert.ok(result.reply.includes("step limit"));
+    assert.equal(calls, 3);
+    assert.match(result.reply, /without progress/);
   });
 
   test("database unavailable returns failed status truthfully", async () => {

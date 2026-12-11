@@ -22,6 +22,26 @@ function decodeEntities(str: string): string {
 }
 
 /**
+ * Narrowly scoped sanitizer for external AI provider sign-in / promotional boilerplate
+ * (e.g. Gemini Web2API guest-session footer tips).
+ * Preserves legitimate movie titles, reviews, and user discussions mentioning Google.
+ */
+export function stripProviderBoilerplate(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(
+      /\(?\s*(?:Tip:\s*)?Signing in to (?:a |your )?(?:Google Account|Google|Gemini)[^.\n]*?(?:chat history|return to conversations|save your|later)[^.\n]*\.?\s*\)?/gi,
+      ""
+    )
+    .replace(
+      /^[ \t]*(?:Tip:\s*)?(?:Sign|Signing) in to (?:a |your )?(?:Google Account|Gemini Account)[^\n]*$/gim,
+      ""
+    )
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
  * Safely parses assistant responses from Gemini:
  * 1. Strips any leaked model internal tags (like <thought>...</thought> or <think>...</think>).
  * 2. Strips fake internal image tags like <Image ... src="image_agent_tag_..."/> or unresolved tags.
@@ -80,7 +100,10 @@ export function parseAssistantMessage(content: string): ParsedAssistantMessage {
     return "";
   });
 
-  // 4. Clean up any trailing whitespace and normalize excessive newlines
+  // 4. Strip unsolicited Google/Gemini sign-in boilerplate
+  text = stripProviderBoilerplate(text);
+
+  // 5. Clean up any trailing whitespace and normalize excessive newlines
   text = text.replace(/\n{3,}/g, "\n\n").trim();
 
   return { text, followUps };

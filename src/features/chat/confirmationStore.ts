@@ -105,7 +105,7 @@ export function verifyConfirmationToken(
     return { valid: false, reason: "Confirmation belongs to a different user" };
   }
 
-  if (typeof payload.exp !== "number" || Date.now() > payload.exp) {
+  if (typeof payload.exp !== "number" || Date.now() >= payload.exp) {
     return { valid: false, reason: "Confirmation has expired. Please request the action again." };
   }
 

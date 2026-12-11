@@ -1,3 +1,5 @@
+import { env } from "@/lib/env";
+import { renumberQueue, withQueueMutation } from "./queueService";
 import { z } from "zod";
 import { getUserMovies, addMovie, updateMovie, deleteMovie, getMovieById } from "./movieRepository";
 import { ApiError } from "@/lib/ApiError";
@@ -110,6 +112,7 @@ export async function getUserMoviesService(username: string) {
 }
 
 function scheduleProfileRefresh(username: string) {
+  if (!env.BASEROW_RECOMMENDATION_PROFILE_TABLE_ID) return;
   const run = () => {
     generateProfileAsync(username).catch((err) =>
       logger.error({ module: "movieService", action: "GENERATE_PROFILE", status: "FAILED", error: err })
@@ -181,7 +184,7 @@ export async function addMovieService(
     "add_movie",
     idempotencyKey,
     body,
-    () => addMovieCore(userId, username, body)
+    () => withQueueMutation(userId, username, () => addMovieCore(userId, username, body))
   );
 }
 
@@ -209,14 +212,19 @@ async function updateMovieCore(id: number, userId: number, username: string, bod
   // reversed: handleStatusChange → renumberQueue would still see this movie as
   // "pending" (old status) and assign it rank 1, then updateMovie would stamp
   // status = "completed" but leave watch_order_rank = 1 in the row.
-  const updatedMovie = await updateMovie(id, result.data);
+  let updatedMovie = await updateMovie(id, result.data);
 
   // Now handle queue changes — the DB already reflects the new status so
   // getPendingQueue / renumberQueue will see the correct picture.
   if (result.data.status && result.data.status !== movie.status) {
     await handleStatusChange(id, username, movie.status, result.data.status);
+    updatedMovie = await getMovieById(id) || updatedMovie;
   }
 
+  if (result.data.watch_order_rank !== undefined) {
+    await renumberQueue(username);
+    updatedMovie = await getMovieById(id) || updatedMovie;
+  }
   logger.info({ module: "movieService", action: "UPDATE_MOVIE", status: "SUCCESS", message: `Updated movie ID ${id}` });
 
   scheduleProfileRefresh(username);
@@ -238,7 +246,9 @@ export async function updateMovieService(
     "update_movie",
     idempotencyKey,
     { id, ...body },
-    () => updateMovieCore(id, userId, username, body)
+    () => body.status === undefined && body.watch_order_rank === undefined
+      ? updateMovieCore(id, userId, username, body)
+      : withQueueMutation(userId, username, () => updateMovieCore(id, userId, username, body))
   );
 }
 
@@ -254,24 +264,8 @@ async function deleteMovieCore(id: number, userId: number, username: string) {
     throw new ApiError(403, "FORBIDDEN", "Forbidden");
   }
 
-  // If the movie was pending, repair the queue after deletion:
-  // shift all higher-ranked pending movies down by one to close the gap.
-  if (movie.status === "pending" && movie.watch_order_rank) {
-    const deletedRank = movie.watch_order_rank;
-    await deleteMovie(id);
-    // Now shift all remaining pending movies that were ranked below the deleted one
-    const remaining = await getUserMovies(username);
-    const below = remaining.filter(
-      (m) => m.status === "pending" && (m.watch_order_rank ?? 0) > deletedRank
-    );
-    await Promise.all(
-      below.map((m) =>
-        updateMovie(m.id, { watch_order_rank: (m.watch_order_rank ?? 0) - 1 })
-      )
-    );
-  } else {
-    await deleteMovie(id);
-  }
+  await deleteMovie(id);
+  if (movie.status === "pending") await renumberQueue(username);
 
   logger.info({ module: "movieService", action: "DELETE_MOVIE", status: "SUCCESS", message: `Deleted movie ID ${id}` });
 
@@ -292,7 +286,7 @@ export async function deleteMovieService(
     "delete_movie",
     idempotencyKey,
     { id },
-    () => deleteMovieCore(id, userId, username)
+    () => withQueueMutation(userId, username, () => deleteMovieCore(id, userId, username))
   );
 }
 

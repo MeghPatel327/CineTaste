@@ -33,7 +33,7 @@ export async function getAllUsersService() {
   }));
 }
 
-export async function updateUserService(id: number, body: any) {
+export async function updateUserService(id: number, body: unknown) {
   const result = updateUserSchema.safeParse(body);
   if (!result.success) throw new ApiError(400, "VALIDATION_ERROR", "Validation error");
   const updatedUser = await updateUserAdmin(id, result.data);
@@ -52,22 +52,15 @@ export async function getPirateSitesService() {
   return await getPirateSites();
 }
 
-export async function addPirateSiteService(body: any) {
+export async function addPirateSiteService(body: unknown) {
   const result = addSiteSchema.safeParse(body);
   if (!result.success) throw new ApiError(400, "VALIDATION_ERROR", "Validation error");
   return await addPirateSite(result.data);
 }
 
-/**
- * Build external search URL from template.
- * Uses {q} as primary query placeholder, preserving backwards compatibility with {query}.
- */
-export function formatStreamingSearchUrl(template: string, title: string): string {
-  const encoded = encodeURIComponent(title);
-  return template.replace(/\{q\}|\{query\}/g, encoded);
-}
+export { formatStreamingSearchUrl } from "@/lib/watchLinks";
 
-export async function updatePirateSiteService(id: number, body: any) {
+export async function updatePirateSiteService(id: number, body: unknown) {
   const result = updateSiteSchema.safeParse(body);
   if (!result.success) throw new ApiError(400, "VALIDATION_ERROR", "Validation error");
   return await updatePirateSite(id, result.data);

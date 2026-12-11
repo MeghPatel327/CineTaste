@@ -1,3 +1,4 @@
+import { validateActionKey } from "@/lib/actionKey";
 import { NextRequest } from "next/server";
 import { successResponse, handleApiError, errorResponse } from "@/lib/apiResponse";
 import { getSession } from "@/lib/session";
@@ -8,7 +9,7 @@ function getIdempotencyKey(req: NextRequest): string | undefined {
   return req.headers.get("Idempotency-Key") || req.headers.get("idempotency-key") || undefined;
 }
 
-export const GET = withLogger(async (req: NextRequest) => {
+export const GET = withLogger(async () => {
   const session = await getSession();
   if (!session) return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
 
@@ -27,9 +28,12 @@ export const POST = withLogger(async (req: NextRequest) => {
   try {
     const body = await req.json();
     const idempotencyKey = getIdempotencyKey(req);
+    if (idempotencyKey !== undefined) validateActionKey(idempotencyKey, session.userId, "manual");
     const result = await addMovieService(session.userId, session.username, body, idempotencyKey);
     return successResponse(result.data, "Movie added successfully");
   } catch (error: unknown) {
     return handleApiError(error);
   }
 }, "movies-add");
+
+export const maxDuration = 60;

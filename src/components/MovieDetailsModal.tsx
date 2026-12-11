@@ -1,21 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { getWatchLinks, type WatchSite } from "@/lib/watchLinks";
 import { Modal } from "./ui/Modal";
 import { ErrorState } from "./ui/ErrorState";
-import { BrandLogo } from "./BrandLogo";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Skeleton } from "./ui/Skeleton";
 import { toast } from "sonner";
-import { Star, Clock, Calendar, Globe, ExternalLink, Plus, Edit, Play, X, Trash2, ChevronUp, ChevronDown } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Star, Clock, Calendar, Globe, ExternalLink, Plus, Edit, Play, Trash2, ChevronUp, ChevronDown } from "lucide-react";
+import type { getMovieDetailsWithLibraryContext } from "@/features/movies/movieService";
+import type { MovieRow } from "@/features/movies/movieRepository";
 import { useAppStore } from "@/lib/appStore";
 import { useScreenContext } from "@/lib/screenContext";
 import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 // Shared TMDB detail cache (module-level, persists across navigations)
-const detailsCache = new Map<string, any>();
+type MovieDetails = Awaited<ReturnType<typeof getMovieDetailsWithLibraryContext>>;
+const detailsCache = new Map<string, MovieDetails>();
 
 interface MovieDetailsModalProps {
   isOpen: boolean;
@@ -28,12 +30,14 @@ interface MovieDetailsModalProps {
 }
 
 export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onUpdated, onRankChanged, onNavigate }: MovieDetailsModalProps) {
-  const { getPirateSites } = useAppStore();
+  const { getPirateSites, syncAgentMutations } = useAppStore();
   const { setCurrentMovie } = useScreenContext();
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<MovieDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [pirateSites, setPirateSites] = useState<any[]>([]);
+  const [pirateSites, setPirateSites] = useState<WatchSite[]>([]);
+  const detailsRevision = useRef(0);
+  const visibleTitle = useRef("");
 
   // Form State
   const [isAdding, setIsAdding] = useState(false);
@@ -45,40 +49,27 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
   const [rating, setRating] = useState(0);
   const [personalReview, setPersonalReview] = useState("");
   const [watchLink, setWatchLink] = useState("");
-  const [isFormExiting, setIsFormExiting] = useState(false);
+  const [editError, setEditError] = useState("");
 
   // Centralized idempotent mutation lifecycle
   const mutation = useIdempotentMutation();
 
   const closeForm = () => {
-    if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setIsAdding(false);
-      setIsEditing(false);
-      setIsFormExiting(false);
-      return;
-    }
-    setIsFormExiting(true);
-  };
-
-  const finishFormClose = () => {
     setIsAdding(false);
     setIsEditing(false);
-    setIsFormExiting(false);
-  };
-
-  const handleFormAnimationEnd = (e: React.AnimationEvent<HTMLFormElement>) => {
-    if (isFormExiting && e.animationName.includes("formSlideOut")) {
-      finishFormClose();
-    }
+    setEditError("");
+    setStatus("pending");
+    setRating(0);
+    setPersonalReview("");
+    setWatchLink("");
   };
 
   useEffect(() => {
     if (!isOpen) {
-      finishFormClose();
-      setStatus("pending");
-      setRating(0);
-      setPersonalReview("");
-      setWatchLink("");
+      // The parent can dismiss the modal while the form is active.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      closeForm();
+      detailsRevision.current++;
       setCurrentMovie(null);
     }
   }, [isOpen, setCurrentMovie]);
@@ -89,22 +80,27 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
     const onAgentMutated = (e: Event) => {
       const detail = (e as CustomEvent).detail as {
         invalidate?: string[];
-        toolExecutions?: Array<{ toolName: string; status: string; entityId?: number; updatedMovie?: any }>;
+        toolExecutions?: Array<{ toolName: string; status: string; entityId?: number; updatedMovie?: MovieRow }>;
       } | undefined;
       const currentLibId = data?.libraryData?.id;
       const execs = detail?.toolExecutions || [];
-      for (const exec of execs) {
+      for (const exec of [...execs].reverse()) {
         if (exec.status !== "executed" && exec.status !== "replayed") continue;
         if (exec.toolName === "remove_from_library" && currentLibId && exec.entityId === currentLibId) {
+          detailsRevision.current++;
+          setLoading(false);
           detailsCache.delete(`${type}_${tmdbId}`);
-          setData((prev: any) => (prev ? { ...prev, inLibrary: false, libraryData: null } : prev));
+          setData((prev) => (prev ? { ...prev, inLibrary: false, libraryData: null } : prev));
           return;
         }
-        if (exec.updatedMovie && (exec.updatedMovie.id === currentLibId || Number(exec.updatedMovie.tmdb_id) === tmdbId)) {
+        const updatedMovie = exec.updatedMovie;
+        if (updatedMovie && (updatedMovie.id === currentLibId || (Number(updatedMovie.tmdb_id) === tmdbId && updatedMovie.type === type))) {
+          detailsRevision.current++;
+          setLoading(false);
           const cacheKey = `${type}_${tmdbId}`;
-          setData((prev: any) => {
+          setData((prev) => {
             if (!prev) return prev;
-            const updated = { ...prev, inLibrary: true, libraryData: exec.updatedMovie };
+            const updated = { ...prev, inLibrary: true, libraryData: updatedMovie };
             detailsCache.set(cacheKey, updated);
             return updated;
           });
@@ -183,7 +179,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
           toast.error(result.message || "Failed to add movie");
         }
       }
-    } catch (err) {
+    } catch {
       toast.error("Error adding movie");
     } finally {
       setSaving(false);
@@ -197,22 +193,57 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
     setRating(lib.rating || 0);
     setPersonalReview(lib.personal_review || "");
     setWatchLink(lib.watch_link || "");
+    setEditError("");
     setIsEditing(true);
   };
 
   const handleEditSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!data?.libraryData) return;
+    if (!data?.libraryData || saving) return;
     setSaving(true);
-    try {
-      const payload = {
-        status,
-        rating: status === "completed" || status === "dropped" || status === "watching" || status === "on_hold" ? rating : 0,
-        personal_review: status === "completed" || status === "dropped" || status === "watching" || status === "on_hold" ? personalReview : "",
-        watch_link: watchLink || null,
-      };
+    setEditError("");
+    const movieId = data.libraryData.id;
+    const cacheKey = `${type}_${tmdbId}`;
+    const payload = {
+      status,
+      rating: status === "pending" ? 0 : rating,
+      personal_review: status === "pending" ? "" : personalReview,
+      watch_link: watchLink || null,
+    };
 
-      const movieId = data.libraryData.id;
+    const applySaved = (updatedMovie: MovieRow) => {
+      if (visibleTitle.current === cacheKey) detailsRevision.current++;
+      const updated = { ...data, libraryData: updatedMovie };
+      detailsCache.set(cacheKey, updated);
+      if (visibleTitle.current === cacheKey) {
+        setData(updated);
+        setLoading(false);
+        closeForm();
+      }
+      syncAgentMutations(["library", "queue", "dashboard", "discover"], [
+        { toolName: "update_library_entry", status: "executed", entityId: movieId, updatedMovie },
+      ]);
+      onUpdated?.();
+      toast.success("Movie updated");
+    };
+
+    const reconcile = async () => {
+      try {
+        const response = await fetch(`/api/movies/tmdb/${tmdbId}?type=${type}`, { cache: "no-store" });
+        const stored = response.ok ? (await response.json()).data?.libraryData as MovieRow | undefined : undefined;
+        if (stored?.id === movieId && stored.status === payload.status && Number(stored.rating) === payload.rating &&
+            (stored.personal_review || "") === payload.personal_review && (stored.watch_link || null) === payload.watch_link) {
+          mutation.settle("update_movie", movieId, payload);
+          applySaved(stored);
+          return true;
+        }
+      } catch {
+        // Keep the draft and idempotency identity until a subsequent retry can verify the result.
+      }
+      return false;
+    };
+
+    try {
       const outcome = await mutation.run("update_movie", movieId, payload, (key) =>
         fetch(`/api/movies/${movieId}`, withIdempotencyKey({
           method: "PATCH",
@@ -220,32 +251,25 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
           body: JSON.stringify(payload),
         }, key))
       );
-      if (outcome.blocked || !outcome.response) return;
-      const res = outcome.response;
-
-      if (isIdempotencyError(res)) {
-        const code = await getIdempotencyErrorCode(res);
-        if (code === "IN_PROGRESS") {
-          toast.info("Request already in progress, please wait...");
-        } else if (code === "CONFLICT") {
-          toast.error("Invalid request - please try again");
-        } else {
-          toast.error("Duplicate request detected");
-        }
-      } else {
-        const result = await res.json();
-        if (res.ok) {
-          toast.success("Movie updated");
-          closeForm();
-          detailsCache.delete(`${type}_${tmdbId}`);
-          fetchDetails(`${type}_${tmdbId}`);
-          if (onUpdated) onUpdated();
-        } else {
-          toast.error(result.message || "Failed to update movie");
-        }
+      if (outcome.blocked) {
+        setEditError("A previous update is unresolved. Retry the original values or reload the details to check what was saved.");
+        return;
       }
-    } catch (err) {
-      toast.error("Error updating movie");
+      const result = await outcome.response.json();
+      if (outcome.response.ok && result.data?.id === movieId) {
+        applySaved(result.data);
+        return;
+      }
+      if (outcome.response.status >= 500 || result.error_code === "IDEMPOTENCY_IN_PROGRESS") {
+        if (await reconcile()) return;
+        setEditError("The update could not be verified. Retry with the same values to check its outcome safely.");
+        return;
+      }
+      setEditError(result.message || "Failed to update this title.");
+    } catch {
+      if (!await reconcile()) {
+        setEditError("The update could not be verified. Retry with the same values to check its outcome safely.");
+      }
     } finally {
       setSaving(false);
     }
@@ -277,23 +301,15 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
         }
       } else if (res.ok) {
         const json = await res.json();
-        const { moved, swapped } = json.data as { moved: any; swapped: any };
+        const { moved, swapped } = json.data as { moved: MovieRow; swapped: MovieRow };
 
         // Patch modal state directly — no full refetch needed
-        setData((prev: any) => ({
-          ...prev,
-          libraryData: { ...prev.libraryData, watch_order_rank: moved.watch_order_rank },
-        }));
+        setData(prev => prev?.libraryData?.id === moved.id ? { ...prev, libraryData: moved } : prev);
 
         // Keep the detail cache in sync too
         const cacheKey = `${type}_${tmdbId}`;
-        if (detailsCache.has(cacheKey)) {
-          const cached = detailsCache.get(cacheKey);
-          detailsCache.set(cacheKey, {
-            ...cached,
-            libraryData: { ...cached.libraryData, watch_order_rank: moved.watch_order_rank },
-          });
-        }
+        const cached = detailsCache.get(cacheKey);
+        if (cached?.libraryData?.id === moved.id) detailsCache.set(cacheKey, { ...cached, libraryData: moved });
 
         toast.success(direction === "up" ? "Moved up in queue" : "Moved down in queue");
 
@@ -356,25 +372,6 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
     getPirateSites().then(sites => setPirateSites(sites)).catch(() => {});
   }, [getPirateSites]);
 
-  useEffect(() => {
-    if (isOpen && tmdbId) {
-      const cacheKey = `${type}_${tmdbId}`;
-      const hasCached = detailsCache.has(cacheKey);
-      // Show cached data instantly so the user sees content immediately
-      if (hasCached) {
-        setData(detailsCache.get(cacheKey));
-        setLoading(false);
-        setError(false);
-      }
-      // Always revalidate from API so inLibrary / libraryData are never stale.
-      // If cache was available, skip the loading spinner (stale-while-revalidate).
-      revalidateDetails(cacheKey, hasCached);
-    } else {
-      setData(null);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, tmdbId, type]);
-
   const fetchDetails = async (cacheKey: string) => {
     setLoading(true);
     setError(false);
@@ -386,22 +383,51 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
       setLoading(true);
       setError(false);
     }
+    const revision = ++detailsRevision.current;
     try {
       const res = await fetch(`/api/movies/tmdb/${tmdbId}?type=${type}`);
       if (!res.ok) throw new Error("Failed");
       const json = await res.json();
+      if (revision !== detailsRevision.current) return;
       detailsCache.set(cacheKey, json.data);
       setData(json.data);
       setError(false);
     } catch {
       // Only show error if we have no cached data at all
-      if (!skipLoadingSpinner) setError(true);
+      if (revision === detailsRevision.current && !skipLoadingSpinner) setError(true);
     } finally {
-      setLoading(false);
+      if (revision === detailsRevision.current) setLoading(false);
     }
   };
 
+
+  useEffect(() => {
+    if (isOpen && tmdbId) {
+      // Changing the selected title invalidates the previous title’s draft.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      closeForm();
+      const cacheKey = `${type}_${tmdbId}`;
+      visibleTitle.current = cacheKey;
+      const hasCached = detailsCache.has(cacheKey);
+      // Show cached data instantly so the user sees content immediately
+      if (hasCached) {
+        setData(detailsCache.get(cacheKey) ?? null);
+        setLoading(false);
+        setError(false);
+      }
+      // Always revalidate from API so inLibrary / libraryData are never stale.
+      // If cache was available, skip the loading spinner (stale-while-revalidate).
+      revalidateDetails(cacheKey, hasCached);
+    } else {
+      visibleTitle.current = "";
+      setData(null);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, tmdbId, type]);
+
+
   if (!isOpen && !data) return null;
+  const watchLinks = getWatchLinks(pirateSites, data?.title || "", data?.libraryData?.watch_link);
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={data?.title || "Movie Details"} maxWidth="max-w-5xl">
@@ -481,7 +507,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <p className="text-white/70 italic mb-4">{data.original_title}</p>
                 )}
 
-                {data.tagline && <p className="text-lg italic text-white/90 mb-6">"{data.tagline}"</p>}
+                {data.tagline && <p className="text-lg italic text-white/90 mb-6">&ldquo;{data.tagline}&rdquo;</p>}
 
                 <div className="flex flex-wrap items-center justify-center md:justify-start gap-4 text-sm font-medium mb-6">
                   <a
@@ -504,16 +530,16 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <form
                     key={isEditing ? "edit" : "add"}
                     onSubmit={isEditing ? handleEditSave : handleSave}
-                    onAnimationEnd={handleFormAnimationEnd}
                     className="space-y-4 md:space-y-5 w-full max-w-md mx-auto md:mx-0"
                   >
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <label className="text-sm font-medium mb-1 block">Status</label>
+                        <label htmlFor="details-watch-status" className="text-sm font-medium mb-1 block">Status</label>
                         <select
+                          id="details-watch-status"
                           className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           value={status}
-                          onChange={e => setStatus(e.target.value as any)}
+                          onChange={e => setStatus(e.target.value as typeof status)}
                         >
                           <option value="pending">Pending</option>
                           <option value="watching">Watching</option>
@@ -524,8 +550,9 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                       </div>
                       {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
                         <div>
-                          <label className="text-sm font-medium mb-1 block">Rating (0-10)</label>
+                          <label htmlFor="details-personal-rating" className="text-sm font-medium mb-1 block">Rating (0-10)</label>
                           <Input
+                            id="details-personal-rating"
                             type="number"
                             min="0"
                             max="10"
@@ -539,8 +566,9 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
 
                     {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
                       <div>
-                        <label className="text-sm font-medium mb-1 block">Personal Review (Optional)</label>
+                        <label htmlFor="details-personal-review" className="text-sm font-medium mb-1 block">Personal Review (Optional)</label>
                         <textarea
+                          id="details-personal-review"
                           rows={4}
                           placeholder="Your thoughts on this title..."
                           value={personalReview}
@@ -557,6 +585,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                       </div>
                     )}
 
+                    {editError && <p role="alert" className="text-sm text-red-400">{editError}</p>}
                     <div className="flex gap-4 pt-4">
                       <Button type="button" variant="outline" onClick={closeForm} disabled={saving} className="flex-1">
                         Cancel
@@ -618,6 +647,31 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                     <Plus className="w-5 h-5 mr-2" /> Add to Library
                   </Button>
                 )}
+                {!isEditing && !isAdding && (
+                  <div className="mt-5 pt-4 border-t border-white/10">
+                    <h3 className="text-base font-semibold mb-3 flex items-center justify-center md:justify-start gap-2">
+                      <Play className="w-5 h-5" /> Where to Watch
+                    </h3>
+                    {watchLinks.length > 0 ? (
+                      <div className="flex flex-wrap justify-center md:justify-start gap-3">
+                        {watchLinks.map((site) => (
+                          <a
+                            key={site.id}
+                            href={site.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-lg text-primary hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none transition"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            <span className="font-medium">{site.name}</span>
+                          </a>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-white/70">No streaming sources configured.</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -643,7 +697,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <div className="mt-4">
                     <p className="text-sm font-medium mb-2">Top Cast</p>
                     <div className="flex flex-wrap gap-2">
-                      {data.cast.slice(0, 10).map((actor: any, i: number) => (
+                      {data.cast.slice(0, 10).map((actor, i) => (
                         <div key={i} className="flex flex-col items-center w-20 shrink-0">
                           {actor.profile_url ? (
                             <img src={actor.profile_url} alt={actor.name} className="w-20 h-28 object-cover rounded-lg" />
@@ -663,31 +717,6 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                 )}
                 {data.production_countries && data.production_countries.length > 0 && (
                   <p className="mt-2 text-sm"><strong>Production Countries:</strong> {data.production_countries.join(", ")}</p>
-                )}
-              </div>
-
-              {/* Streaming Sites */}
-              <div className="bg-card border border-border rounded-xl p-6 md:p-8">
-                <h3 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                  <Play className="w-5 h-5" /> Where to Watch
-                </h3>
-                {pirateSites.length > 0 ? (
-                  <div className="flex flex-wrap gap-3">
-                    {pirateSites.map((site: any) => (
-                      <a
-                        key={site.id}
-                        href={site.url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-lg text-primary hover:bg-primary/20 transition"
-                      >
-                        <ExternalLink className="w-4 h-4" />
-                        <span className="font-medium">{site.name}</span>
-                      </a>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-muted-foreground">No streaming sources configured.</p>
                 )}
               </div>
 
@@ -713,8 +742,8 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                 <div className="bg-card border border-border rounded-xl p-6 md:p-8">
                   <h3 className="text-xl font-semibold mb-4">Similar Titles</h3>
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                    {data.similar_movies.map((movie: any) => (
-                      <div key={movie.tmdb_id} className="group cursor-pointer" onClick={() => onNavigate?.(movie.tmdb_id, movie.type)}>
+                    {data.similar_movies.map((movie) => (
+                      <div key={movie.tmdb_id} className="group cursor-pointer" onClick={() => onNavigate?.(movie.tmdb_id, type)}>
                         <div className="relative aspect-[2/3] rounded-lg overflow-hidden bg-secondary">
                           {movie.poster_url ? (
                             <img src={movie.poster_url} alt={movie.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
@@ -755,28 +784,6 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                 </dl>
               </div>
 
-              {/* Pirate Sites Quick Links */}
-              {pirateSites.length > 0 && (
-                <div className="bg-card border border-border rounded-xl p-6">
-                  <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-                    <ExternalLink className="w-5 h-5" /> Quick Links
-                  </h3>
-                  <div className="space-y-2">
-                    {pirateSites.slice(0, 5).map((site: any) => (
-                      <a
-                        key={site.id}
-                        href={site.url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="flex items-center justify-between px-3 py-2 bg-secondary rounded-lg hover:bg-secondary/80 transition"
-                      >
-                        <span className="font-medium">{site.name}</span>
-                        <ExternalLink className="w-4 h-4 text-muted-foreground" />
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         </div>

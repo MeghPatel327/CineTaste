@@ -1,3 +1,4 @@
+import { validateActionKey } from "@/lib/actionKey";
 import { NextRequest } from "next/server";
 import { successResponse, handleApiError, errorResponse } from "@/lib/apiResponse";
 import { getSession } from "@/lib/session";
@@ -20,6 +21,7 @@ export const POST = withLogger(async (
     const movieIdNum = parseInt(movieId, 10);
     const { direction } = await req.json();
     const idempotencyKey = getIdempotencyKey(req);
+    if (idempotencyKey !== undefined) validateActionKey(idempotencyKey, session.userId, "manual");
 
     if (direction === "up") {
       const result = await moveMovieUp(movieIdNum, session.userId, session.username, idempotencyKey);
@@ -34,3 +36,5 @@ export const POST = withLogger(async (
     return handleApiError(error);
   }
 }, "queue-move");
+
+export const maxDuration = 60;

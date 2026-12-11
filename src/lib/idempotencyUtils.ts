@@ -10,26 +10,27 @@ export function hashString(input: string): string {
 /**
  * Stable stringify for consistent hashing
  */
-export function stableStringify(obj: any): string {
+export function stableStringify(obj: unknown): string {
   if (obj === null) return 'null';
   if (obj === undefined) return 'undefined';
   if (typeof obj !== 'object') return JSON.stringify(obj);
   if (Array.isArray(obj)) {
     return '[' + obj.map(stableStringify).join(',') + ']';
   }
-  const sorted = Object.keys(obj).sort().reduce((acc, key) => {
-    acc[key] = stableStringify(obj[key]);
+  const fields = obj as Record<string, unknown>;
+  const sorted = Object.keys(fields).sort().reduce<Record<string, string>>((acc, key) => {
+    acc[key] = stableStringify(fields[key]);
     return acc;
-  }, {} as any);
+  }, {});
   // Parse the stringified values back to objects for the final JSON.stringify
-  const parsed = Object.keys(sorted).reduce((acc, key) => {
+  const parsed = Object.keys(sorted).reduce<Record<string, unknown>>((acc, key) => {
     try {
       acc[key] = JSON.parse(sorted[key]);
     } catch {
       acc[key] = sorted[key];
     }
     return acc;
-  }, {} as any);
+  }, {});
   return JSON.stringify(parsed);
 }
 
@@ -47,7 +48,9 @@ export function hashPayload(payload: unknown): string {
 export type IdempotencyErrorCode =
   | "STORAGE_UNAVAILABLE"
   | "CONFLICT"
+  | "BUSY"
   | "IN_PROGRESS"
+  | "EXPIRED"
   | "INVALID_KEY"
   | "REPLAY_SUCCESS";
 

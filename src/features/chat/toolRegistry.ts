@@ -22,6 +22,7 @@ import {
 } from "@/features/recommendations/recommendationService";
 import { generateProfileAsync } from "@/features/recommendations/profileGenerator";
 import { getDashboardStatsService } from "@/features/dashboard/dashboardService";
+import { withIdempotency } from "@/lib/idempotency";
 import { IdempotencyError } from "@/lib/idempotencyUtils";
 import { ApiError } from "@/lib/ApiError";
 import {
@@ -35,6 +36,7 @@ const statusEnum = z.enum(["completed", "pending", "dropped", "watching", "on_ho
 
 function mapMutationError(err: unknown, fallbackSummary: string): ToolExecutionOutcome<never> {
   if (err instanceof IdempotencyError) {
+    if (err.code === "BUSY") return { status: "failed", summary: err.message, error: "BUSY" };
     if (err.code === "IN_PROGRESS") {
       return {
         status: "uncertain",
@@ -57,7 +59,7 @@ function mapMutationError(err: unknown, fallbackSummary: string): ToolExecutionO
   }
   const msg = err instanceof Error ? err.message : String(err);
   return {
-    status: "failed",
+    status: "uncertain",
     summary: `${fallbackSummary}: ${msg}`,
     error: msg,
   };
@@ -548,6 +550,12 @@ const addToLibraryTool: ToolDefinition = {
         entityId: res.data.id,
         entityTitle: res.data.movie_name,
         updatedMovie: res.data,
+        previousState: undefined,
+        resultingState: {
+          status: res.data.status,
+          rating: res.data.rating,
+          watch_order_rank: res.data.watch_order_rank,
+        },
         invalidate: ["library", "queue", "dashboard", "discover", "profile", "recommendations"],
         summary: `Added "${res.data.movie_name}" (${res.data.release_year || "N/A"}) to your library with status "${res.data.status}".`,
       };
@@ -584,6 +592,15 @@ const updateLibraryEntryTool: ToolDefinition = {
     }
     try {
       const { movieId, ...updates } = args;
+      const before = await requireOwnedMovie(movieId, ctx.username, ctx).catch(() => null);
+      const previousState = before
+        ? {
+            status: before.status,
+            rating: before.rating,
+            watch_order_rank: before.watch_order_rank,
+            personal_review: before.personal_review,
+          }
+        : undefined;
       const res = await updateMovieService(movieId, ctx.userId, ctx.username, updates, meta.idempotencyKey);
       invalidateTurnCache(ctx);
       const parts: string[] = [];
@@ -592,13 +609,19 @@ const updateLibraryEntryTool: ToolDefinition = {
       if (updates.personal_review !== undefined) parts.push("review updated");
       if (updates.watch_link !== undefined) parts.push("watch link updated");
 
-      invalidateTurnCache(ctx);
       return {
         status: res.idempotent ? "replayed" : "executed",
         data: res.data,
         entityId: res.data.id,
         entityTitle: res.data.movie_name,
         updatedMovie: res.data,
+        previousState,
+        resultingState: {
+          status: res.data.status,
+          rating: res.data.rating,
+          watch_order_rank: res.data.watch_order_rank,
+          personal_review: res.data.personal_review,
+        },
         invalidate: updates.status !== undefined
           ? ["library", "queue", "dashboard", "profile", "recommendations"]
           : ["library", "dashboard", "profile"],
@@ -683,6 +706,11 @@ const removeFromLibraryTool: ToolDefinition = {
     }
     try {
       const existing = await requireOwnedMovie(args.movieId, ctx.username);
+      const previousState = {
+        status: existing.status,
+        rating: existing.rating,
+        watch_order_rank: existing.watch_order_rank,
+      };
       const res = await deleteMovieService(args.movieId, ctx.userId, ctx.username, meta.idempotencyKey);
       invalidateTurnCache(ctx);
       return {
@@ -690,6 +718,8 @@ const removeFromLibraryTool: ToolDefinition = {
         data: { deletedId: args.movieId, title: existing.movie_name },
         entityId: args.movieId,
         entityTitle: existing.movie_name,
+        previousState,
+        resultingState: undefined,
         invalidate: ["library", "queue", "dashboard", "discover", "profile", "recommendations"],
         summary: `Removed "${existing.movie_name}" from your library.`,
       };
@@ -845,16 +875,23 @@ const regenerateRecommendationsTool: ToolDefinition = {
   requiresConfirmation: false,
   invalidate: ["profile", "recommendations", "dashboard"],
   inputSchema: z.object({}).strict(),
-  execute: async (_args, ctx) => {
+  execute: async (_args, ctx, meta) => {
+    if (!meta?.idempotencyKey) return { status: "failed", summary: "Missing server idempotency key" };
     try {
-      await generateProfileAsync(ctx.username);
-      await invalidateRecommendations(ctx.username);
-      const recs = await getRecommendations(ctx.username, { limit: 10, forceRefresh: true });
+      const result = await withIdempotency(ctx.userId, "regenerate_recommendations", meta.idempotencyKey, {}, async () => {
+        await generateProfileAsync(ctx.username);
+        await invalidateRecommendations(ctx.username);
+        const recs = await getRecommendations(ctx.username, { limit: 10, forceRefresh: true });
+        return {
+          picks: recs.slice(0, 5).map((r) => ({ title: r.title, score: r.score, mediaType: r.media_type })),
+          count: recs.length,
+        };
+      });
       return {
-        status: "executed",
-        data: recs.slice(0, 5).map((r) => ({ title: r.title, score: r.score, mediaType: r.media_type })),
+        status: result.idempotent ? "replayed" : "executed",
+        data: result.data.picks,
         invalidate: ["profile", "recommendations", "dashboard"],
-        summary: `Regenerated Taste DNA and ${recs.length} fresh recommendations.`,
+        summary: `Regenerated Taste DNA and ${result.data.count} fresh recommendations.`,
       };
     } catch (err) {
       return mapMutationError(err, "Failed to regenerate recommendations");

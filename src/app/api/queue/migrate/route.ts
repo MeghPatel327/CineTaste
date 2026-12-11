@@ -1,8 +1,7 @@
 import { withLogger } from "@/lib/apiWrapper";
-import { NextRequest } from "next/server";
 import { successResponse, handleApiError, errorResponse } from "@/lib/apiResponse";
 import { getSession } from "@/lib/session";
-import { migrateQueueData } from "@/features/movies/queueService";
+import { migrateQueueData, withQueueMutation } from "@/features/movies/queueService";
 
 /**
  * POST /api/queue/migrate
@@ -11,14 +10,16 @@ import { migrateQueueData } from "@/features/movies/queueService";
  * 
  * This should be called once when the feature is introduced
  */
-export const POST = withLogger(async (req: NextRequest) => {
+export const POST = withLogger(async () => {
   const session = await getSession();
   if (!session) return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
 
   try {
-    const result = await migrateQueueData(session.username);
+    const result = await withQueueMutation(session.userId, session.username, () => migrateQueueData(session.username));
     return successResponse(result, "Queue data migrated successfully");
-  } catch (error: any) {
+  } catch (error: unknown) {
     return handleApiError(error);
   }
 }, "queue-migrate");
+
+export const maxDuration = 60;

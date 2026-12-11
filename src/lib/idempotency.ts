@@ -1,5 +1,6 @@
-import { baserowCreate, baserowUpdate, baserowGetAll, baserowDelete, BaserowError } from "./baserow";
+import { baserowCreate, baserowUpdate, baserowGetAll, baserowDelete, baserowDeleteBatch, BaserowError } from "./baserow";
 import { env } from "./env";
+import { ACTION_TTL_MS } from "./actionKey";
 import { logger } from "./logger";
 import { hashString, hashPayload, stableStringify, IdempotencyError } from "./idempotencyUtils";
 
@@ -44,7 +45,7 @@ export async function checkIdempotencyKey<T>(
   | { status: "completed"; response: T }
   | { status: "processing" }
   | { status: "conflict" }
-  | { status: "retry"; recordId: number }
+  | { status: "expired" }
   | null
 > {
   validateIdempotencyKey(idempotencyKey);
@@ -79,14 +80,7 @@ export async function checkIdempotencyKey<T>(
 
     const existing = results[0];
 
-    // Check if expired (only expire completed/failed records, never unresolved processing)
-    if (
-      existing.status !== "processing" &&
-      existing.expires_at &&
-      new Date(existing.expires_at).getTime() < Date.now()
-    ) {
-      return { status: "retry", recordId: existing.id };
-    }
+    if (Date.parse(existing.expires_at) <= Date.now()) return { status: "expired" };
 
     // Check if the payload matches
     if (existing.request_payload_hash !== payloadHash) {
@@ -128,8 +122,8 @@ export async function checkIdempotencyKey<T>(
       return { status: "processing" };
     }
 
-    // If failed, allow retry by reusing/resetting the existing record
-    return { status: "retry", recordId: existing.id };
+    // Legacy failed records can overlap partially applied writes. Require reconciliation.
+    return { status: "processing" };
   } catch (error) {
     if (error instanceof IdempotencyError) throw error;
     logger.error({
@@ -159,8 +153,8 @@ async function tryReserveKey(
 
   const keyHash = hashString(`${userId}:${operation}:${idempotencyKey}`);
   const payloadHash = hashPayload(payload);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+  const now = new Date(Date.now());
+  const expiresAt = new Date(now.getTime() + ACTION_TTL_MS).toISOString();
 
   try {
     const created = await baserowCreate<IdempotencyKeyRecord>(tableId, {
@@ -174,14 +168,9 @@ async function tryReserveKey(
       expires_at: expiresAt,
     });
     return created.id;
-  } catch (error: any) {
-    const isUniqueConflict =
-      (error instanceof BaserowError &&
-        ((error.status === 400 && error.errorCode === "ERROR_FIELD_DATA_CONSTRAINT") ||
-          error.status === 409)) ||
-      error?.message?.includes("ERROR_FIELD_DATA_CONSTRAINT") ||
-      error?.message?.includes("409") ||
-      error?.message?.includes("unique");
+  } catch (error) {
+    const isUniqueConflict = error instanceof BaserowError &&
+      ((error.status === 400 && error.errorCode === "ERROR_FIELD_DATA_CONSTRAINT") || error.status === 409);
 
     if (isUniqueConflict) {
       return null; // Key already exists — losing concurrent request
@@ -205,15 +194,14 @@ async function completeIdempotencyKeyInternal(
   userId: number,
   operation: string,
   recordId: number,
-  response: unknown,
-  success = true
+  response: unknown
 ): Promise<boolean> {
   const tableId = env.BASEROW_IDEMPOTENCY_TABLE_ID;
 
   try {
     await baserowUpdate<IdempotencyKeyRecord>(tableId, recordId, {
       response_json: JSON.stringify(response ?? null),
-      status: success ? "completed" : "failed",
+      status: "completed",
     });
     return true;
   } catch (error) {
@@ -267,97 +255,91 @@ export async function withIdempotency<T, P>(
     throw new IdempotencyError("IN_PROGRESS", "Request with same idempotency key is already processing");
   }
 
-  let recordId: number | null = null;
-  if (checkResult?.status === "retry") {
-    // Re-claim failed/expired record
-    const tableId = env.BASEROW_IDEMPOTENCY_TABLE_ID;
-    try {
-      await baserowUpdate<IdempotencyKeyRecord>(tableId, checkResult.recordId, {
-        status: "processing",
-        response_json: null,
-        request_payload_hash: hashPayload(payload),
-        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-      });
-      recordId = checkResult.recordId;
-    } catch {
-      throw new IdempotencyError("STORAGE_UNAVAILABLE", "Failed to re-reserve idempotency record");
-    }
-  } else {
-    // Attempt to reserve the key atomically via Baserow unique constraint on key_hash
-    recordId = await tryReserveKey(userId, operation, idempotencyKey, payload);
+  if (checkResult?.status === "expired") {
+    throw new IdempotencyError("EXPIRED", "This action has expired.");
   }
+
+  const recordId = await tryReserveKey(userId, operation, idempotencyKey, payload);
 
   if (!recordId) {
     // Losing concurrent request must NEVER execute the mutation
     throw new IdempotencyError("IN_PROGRESS", "Concurrent request with same idempotency key detected");
   }
 
-  // Execute the mutation
+  // A rejected request can follow a partially applied multi-row mutation.
+  // Retain the reservation if its outcome cannot be proven.
   let data: T;
-  let mutationSuccess = false;
-
   try {
     data = await mutationFn();
-    mutationSuccess = true;
   } catch (error) {
-    // Mutation itself failed: mark record failed so legitimate retry is possible
-    await completeIdempotencyKeyInternal(userId, operation, recordId, { error: String(error) }, false);
+    // A busy exclusive reservation guarantees that the protected mutation never started.
+    if (error instanceof IdempotencyError && error.code === "BUSY") {
+      await baserowDelete(env.BASEROW_IDEMPOTENCY_TABLE_ID, recordId);
+    }
     throw error;
   }
-
-  // Record completion; if this fails, leave status as "processing" (uncertain outcome)
-  // so blind retries are blocked instead of re-executing.
-  if (mutationSuccess) {
-    await completeIdempotencyKeyInternal(userId, operation, recordId, data, true);
-  }
+  await completeIdempotencyKeyInternal(userId, operation, recordId, data);
   return { data, idempotent: false };
 }
 
-/**
- * Clean up expired, resolved idempotency keys.
- * Never deletes unresolved "processing" records.
- */
-export async function cleanupExpiredIdempotencyKeys(): Promise<number> {
+export async function withExclusiveReservation<T>(
+  userId: number,
+  operation: string,
+  key: string,
+  execute: (abandoned: boolean) => Promise<T>,
+): Promise<T> {
   const tableId = env.BASEROW_IDEMPOTENCY_TABLE_ID;
-  if (!tableId) {
-    return 0;
-  }
-
-  try {
-    const nowMs = Date.now();
-    const results = await baserowGetAll<IdempotencyKeyRecord>(tableId, {
-      filter__status__not_equal: "processing",
+  if (!tableId) throw new IdempotencyError("STORAGE_UNAVAILABLE", "Reservation storage is not configured.");
+  let recordId = await tryReserveKey(userId, operation, key, {});
+  let abandoned = false;
+  if (!recordId) {
+    const [existing] = await baserowGetAll<IdempotencyKeyRecord>(tableId, {
+      filter__key_hash__equal: hashString(`${userId}:${operation}:${key}`),
     });
+    // All callers run in functions with a hard duration of 60 seconds or less.
+    if (existing && Date.parse(existing.created_at) <= Date.now() - 120_000) {
+      await baserowDelete(tableId, existing.id);
+      abandoned = true;
+    }
+    if (!existing || abandoned) recordId = await tryReserveKey(userId, operation, key, {});
+  }
+  if (!recordId) throw new IdempotencyError("BUSY", "Another request is processing this action.");
+  try {
+    return await execute(abandoned);
+  } finally {
+    await baserowDelete(tableId, recordId).catch(error => {
+      logger.warn({ module: "idempotency", action: "RELEASE_ERROR", error });
+    });
+  }
+}
 
-    const expired = results.filter(
-      (r) => r.status !== "processing" && r.expires_at && new Date(r.expires_at).getTime() < nowMs
-    );
-
-    let deleted = 0;
-    for (const record of expired) {
-      try {
-        await baserowDelete(tableId, record.id);
+/** Baserow date filters are day-granular. Confirm the exact timestamp locally. */
+export async function cleanupExpiredRows(tableId: string, now = Date.now()): Promise<number> {
+  if (!tableId) return 0;
+  const utcDay = new Date(now).toISOString().slice(0, 10);
+  const candidates = await baserowGetAll<{ id: number; expires_at: string }>(tableId, {
+    filter__expires_at__date_is_on_or_before: `UTC?${utcDay}`,
+  });
+  let deleted = 0;
+  const expired = candidates.filter(row => Date.parse(row.expires_at) <= now);
+  for (let offset = 0; offset < expired.length; offset += 50) {
+    const ids = expired.slice(offset, offset + 50).map(row => row.id);
+    try {
+      await baserowDeleteBatch(tableId, ids);
+      deleted += ids.length;
+    } catch (error) {
+      // A concurrent sweep or a lost response may have already removed some IDs.
+      // Only fall back on a definitive batch rejection. Transient failures retry next sweep.
+      if (!(error instanceof BaserowError) || ![400, 404, 405].includes(error.status)) throw error;
+      for (const id of ids) {
+        await baserowDelete(tableId, id);
         deleted++;
-      } catch (e) {
-        logger.warn({ module: "idempotency", action: "CLEANUP_DELETE_ERROR", status: "FAILED", error: e, recordId: record.id });
       }
     }
-
-    logger.info({
-      module: "idempotency",
-      action: "CLEANUP",
-      status: "SUCCESS",
-      message: `Deleted ${deleted} expired idempotency keys`,
-    });
-
-    return deleted;
-  } catch (error) {
-    logger.error({
-      module: "idempotency",
-      action: "CLEANUP_ERROR",
-      status: "FAILED",
-      error,
-    });
-    return 0;
   }
+  return deleted;
+}
+
+export async function cleanupExpiredIdempotencyKeys(): Promise<number> {
+  return cleanupExpiredRows(env.BASEROW_IDEMPOTENCY_TABLE_ID);
 }

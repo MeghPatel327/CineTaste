@@ -22,6 +22,13 @@ export interface ToolContext {
   };
 }
 
+export interface EntityStateSnapshot {
+  status?: string;
+  rating?: number | null;
+  watch_order_rank?: number | null;
+  personal_review?: string;
+}
+
 export interface ToolExecutionOutcome<T = unknown> {
   status: "executed" | "replayed" | "failed" | "uncertain";
   data?: T;
@@ -31,9 +38,13 @@ export interface ToolExecutionOutcome<T = unknown> {
   entityId?: number;
   entityTitle?: string;
   updatedMovie?: MovieRow;
+  previousState?: EntityStateSnapshot;
+  resultingState?: EntityStateSnapshot;
 }
 
 export interface ToolMutationEvent {
+  executionId?: string;
+  proof?: string;
   toolName: string;
   operation: string;
   entityId?: number;
@@ -42,6 +53,9 @@ export interface ToolMutationEvent {
   summary: string;
   invalidate: CacheInvalidationTarget[];
   updatedMovie?: MovieRow;
+  previousState?: EntityStateSnapshot;
+  resultingState?: EntityStateSnapshot;
+  timestamp?: number;
 }
 
 export interface PendingConfirmation {
@@ -81,6 +95,22 @@ export interface AgentTurnResult {
   clarifications: ClarificationOption[];
   invalidate: CacheInvalidationTarget[];
   diagnostics?: AgentDiagnostics;
+  operations?: Array<{
+    id: string;
+    step?: string;
+    tool: string;
+    expected?: unknown;
+    actual?: unknown;
+    summary: string;
+    status: "PASS" | "FAIL" | "SKIPPED" | "CANCELLED" | "PENDING" | "UNCERTAIN";
+  }>;
+  task?: {
+    key: string;
+    state: "running" | "confirmation" | "complete" | "cancelled";
+    completed: number;
+    pending: number;
+    retryAfterMs?: number;
+  };
 }
 
 export interface ToolDefinition<TInput = any, TOutput = unknown> { // eslint-disable-line @typescript-eslint/no-explicit-any

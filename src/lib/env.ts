@@ -12,6 +12,8 @@ export const env = {
   BASEROW_RECOMMENDATION_SETS_TABLE_ID: process.env.BASEROW_RECOMMENDATION_SETS_TABLE_ID || '',
   BASEROW_IDEMPOTENCY_TABLE_ID: process.env.BASEROW_IDEMPOTENCY_TABLE_ID || '',
 
+  BASEROW_CHAT_TASKS_TABLE_ID: process.env.BASEROW_CHAT_TASKS_TABLE_ID || "",
+
   // Gemini AI
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
   GEMINI_API_BASE_URL: process.env.GEMINI_API_BASE_URL || 'https://gemini-web2api-clone.vercel.app/v1',

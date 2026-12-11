@@ -103,6 +103,11 @@ describe("Persistent Idempotency (Server Mock Integration)", () => {
           if (notStatus) results = results.filter((r) => r.status !== notStatus);
           return new Response(JSON.stringify({ count: results.length, next: null, results }), { status: 200 });
         }
+        if (method === "POST" && new URL(urlStr).pathname.endsWith("/batch-delete/")) {
+          const { items } = JSON.parse(init.body);
+          idempotencyStore = idempotencyStore.filter(row => !items.includes(row.id));
+          return new Response(null, { status: 204 });
+        }
         if (method === "POST") {
           const body = JSON.parse(init.body);
           if (simulateUniqueRace || idempotencyStore.some((r) => r.key_hash === body.key_hash)) {
@@ -234,7 +239,7 @@ describe("Persistent Idempotency (Server Mock Integration)", () => {
     assert.equal(execCount, 1);
   });
 
-  test("cleanupExpiredIdempotencyKeys deletes expired completed keys but never processing keys", async () => {
+  test("cleanupExpiredIdempotencyKeys deletes expired completed and abandoned rows and preserves active operations", async () => {
     const past = new Date(Date.now() - 60_000).toISOString();
     const future = new Date(Date.now() + 60_000).toISOString();
     idempotencyStore.push(
@@ -243,10 +248,10 @@ describe("Persistent Idempotency (Server Mock Integration)", () => {
       { id: 3, key_hash: "h3", status: "completed", expires_at: future }
     );
     const deleted = await cleanupExpiredIdempotencyKeys();
-    assert.equal(deleted, 1);
+    assert.equal(deleted, 2);
     assert.deepEqual(
       idempotencyStore.map((r) => r.id),
-      [2, 3]
+      [3]
     );
   });
 });
@@ -254,9 +259,11 @@ describe("Persistent Idempotency (Server Mock Integration)", () => {
 describe("Queue Integrity (moveMovieUp, moveQueueItemToPosition, reorderQueue)", () => {
   let originalFetch;
   let moviesDb;
+  let lockId;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
+    lockId = 200;
     moviesDb = [
       { id: 1, username: "alice", movie_name: "A", status: "pending", watch_order_rank: 1 },
       { id: 2, username: "alice", movie_name: "B", status: "pending", watch_order_rank: 5 }, // gap
@@ -267,6 +274,10 @@ describe("Queue Integrity (moveMovieUp, moveQueueItemToPosition, reorderQueue)",
     globalThis.fetch = async (url, init = {}) => {
       const urlStr = String(url);
       const method = (init.method || "GET").toUpperCase();
+      if (urlStr.includes("/table/1376231/")) {
+        if (method === "POST") return Response.json({ id: lockId++, ...JSON.parse(init.body) });
+        if (method === "DELETE") return new Response(null, { status: 204 });
+      }
       if (urlStr.includes("/table/999001/")) {
         if (method === "GET") {
           const uname = new URL(urlStr).searchParams.get("filter__username__equal");

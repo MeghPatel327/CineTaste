@@ -8,19 +8,18 @@ import { parseAssistantMessage, tokenizeInlineMarkdown } from "@/features/chat/c
 import {
   createUserTurn,
   prepareRetryTurn,
+  getVisibleToolBadges,
   type ChatTurnMessage,
   type FailedTurnState,
 } from "@/features/chat/chatTurnHelpers";
-import type { PendingConfirmation, ToolMutationEvent } from "@/features/chat/toolTypes";
+import { getServerActionKey } from "@/lib/idempotencyClient";
+import type { AgentTurnResult, PendingConfirmation } from "@/features/chat/toolTypes";
 import {
   Sparkles,
   X,
   Send,
   Trash2,
-  Maximize2,
-  Minimize2,
   Bot,
-  User,
   Compass,
   Film,
   RotateCcw,
@@ -217,13 +216,14 @@ export function CineTasteChatbot() {
   const [isLoading, setIsLoading] = useState(false);
   const [confirmingActionId, setConfirmingActionId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [progress, setProgress] = useState<AgentTurnResult["task"]>();
   const [failedTurn, setFailedTurn] = useState<FailedTurnState | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const requestInFlightRef = useRef(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const cancelReasonRef = useRef<"user" | "timeout" | null>(null);
+  const activeTaskRef = useRef<string | null>(null);
+  const syncedExecutions = useRef(new Set<string>());
 
   // Storage key segmented by username
   const storageKey = useMemo(() => {
@@ -238,7 +238,14 @@ export function CineTasteChatbot() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
+          // The browser storage snapshot is unavailable during server rendering.
+          // eslint-disable-next-line react-hooks/set-state-in-effect
           setMessages(parsed);
+          const last = parsed.at(-1) as ChatMessage | undefined;
+          if (last?.role === "user" && last.taskKey && last.turnId) {
+            setFailedTurn({ turnId: last.turnId, userMessageId: last.id, messagesSnapshot: parsed });
+            setErrorMessage("This task can be resumed from its saved progress.");
+          }
         }
       } else {
         setMessages([]);
@@ -274,109 +281,125 @@ export function CineTasteChatbot() {
     }
   }, [messages, isOpen, scrollToBottom]);
 
-  // Clear conversation history
-  const handleClearHistory = () => {
-    if (messages.length === 0 && !isLoading) return;
-    if (confirm("Reset CineTaste AI conversation history?")) {
-      if (abortControllerRef.current) {
-        cancelReasonRef.current = "user";
-        abortControllerRef.current.abort();
+  const sendTaskRequest = async (body: object): Promise<AgentTurnResult> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(55_000),
+          body: JSON.stringify(body),
+        });
+        if (response.ok) return await response.json();
+        if (![502, 503, 504].includes(response.status) || attempt >= 2) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || data.message || "CineTaste AI could not complete the request.");
+        }
+      } catch (error) {
+        const retryable = error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
+        if (!retryable || attempt >= 2) throw error;
       }
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
+  };
+
+  const handleClearHistory = () => {
+    if (isLoading || confirmingActionId || !messages.length) return;
+    if (confirm("Reset CineTaste AI conversation history?")) {
       saveMessages([]);
       setFailedTurn(null);
       setErrorMessage(null);
     }
   };
 
-  const handleCancelPendingRequest = () => {
-    if (abortControllerRef.current) {
-      cancelReasonRef.current = "user";
-      abortControllerRef.current.abort();
+  const handleCancelPendingRequest = async () => {
+    const key = activeTaskRef.current;
+    if (!key) return;
+    try {
+      await sendTaskRequest({ taskKey: key, cancelTask: true });
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Cancellation could not be verified.");
     }
   };
 
-  const executeChatTurn = async (turnId: string, messagesToSend: ChatMessage[], userMessageId: string) => {
+  const executeChatTurn = async (
+    turnId: string,
+    messagesToSend: ChatMessage[],
+    userMessageId: string,
+    confirmationToken?: string,
+    cancelTask = false,
+  ) => {
     if (requestInFlightRef.current) return;
     requestInFlightRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    cancelReasonRef.current = null;
-    const timeoutId = setTimeout(() => {
-      cancelReasonRef.current = "timeout";
-      controller.abort();
-    }, 55_000);
-
+    let snapshot = messagesToSend;
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          turnId,
-          messages: messagesToSend.map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-          screenContext,
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok) {
-        throw new Error(data.error || "CineTaste AI couldn't complete that request. Please retry.");
+      const original = snapshot.find(message => message.id === userMessageId);
+      const taskKey = original?.taskKey || await getServerActionKey("chat");
+      activeTaskRef.current = taskKey;
+      if (!original?.taskKey) {
+        snapshot = snapshot.map(message => message.id === userMessageId ? { ...message, taskKey } : message);
+        saveMessages(snapshot);
       }
-
-      const assistantMessage: ChatMessage = {
-        id: `assistant_${crypto.randomUUID()}`,
-        role: "assistant",
-        content: data.reply || "I couldn't generate a response. Please try again.",
-        timestamp: Date.now(),
-        turnId,
-        toolExecutions: Array.isArray(data.toolExecutions) ? data.toolExecutions : undefined,
-        pendingConfirmations: Array.isArray(data.pendingConfirmations) ? data.pendingConfirmations : undefined,
-      };
-
-      if (Array.isArray(data.invalidate) || Array.isArray(data.toolExecutions)) {
-        syncAgentMutations(data.invalidate || [], data.toolExecutions || []);
-      }
-
-      setFailedTurn(null);
-      saveMessages([...messagesToSend, assistantMessage]);
-    } catch (err: unknown) {
-      if (err instanceof Error && err.name === "AbortError") {
-        if (cancelReasonRef.current === "user") {
-          setErrorMessage("Request cancelled.");
-        } else {
-          setErrorMessage("CineTaste AI took too long to respond. Click Retry to try again.");
+      const sync = (data: AgentTurnResult) => {
+        const fresh = (data.toolExecutions || []).filter((event) => {
+          if (!event.executionId) return true;
+          if (syncedExecutions.current.has(event.executionId)) return false;
+          syncedExecutions.current.add(event.executionId);
+          return true;
+        });
+        if (fresh.length || (data.invalidate?.length && !data.toolExecutions?.length)) {
+          syncAgentMutations([...new Set(fresh.flatMap(event => event.invalidate))], fresh);
         }
-      } else {
-        setErrorMessage(err instanceof Error ? err.message : "An unexpected error occurred. Please try again.");
-      }
-      setFailedTurn({
-        turnId,
-        userMessageId,
-        messagesSnapshot: messagesToSend,
+      };
+      const userPosition = snapshot.findIndex(message => message.id === userMessageId);
+      const history = snapshot.slice(0, userPosition + 1).slice(-14).map(message => ({
+        role: message.role, content: message.content, toolExecutions: message.toolExecutions?.slice(-20),
+      }));
+      let data = await sendTaskRequest({
+        taskKey, confirmationToken, cancelTask, messages: history, screenContext,
       });
+      sync(data);
+      while (data.task?.state === "running") {
+        setProgress(data.task);
+        if (data.task.retryAfterMs) {
+          await new Promise(resolve => setTimeout(resolve, data.task!.retryAfterMs));
+        }
+        data = await sendTaskRequest({ taskKey, confirmationToken, messages: history, screenContext });
+        sync(data);
+      }
+      const assistantId = `assistant_${turnId}`;
+      const assistantMessage: ChatMessage = {
+        id: assistantId, role: "assistant", turnId,
+        content: data.reply || "The task ended without a reply.",
+        timestamp: snapshot.find(message => message.id === userMessageId)?.timestamp ?? 0,
+        toolExecutions: data.toolExecutions,
+        pendingConfirmations: data.pendingConfirmations,
+        operationReport: data.task?.state !== "confirmation" && /\breport\b/i.test(original?.content || "")
+          ? data.operations : undefined,
+      };
+      const assistantIndex = snapshot.findIndex(message => message.id === assistantId);
+      const updated = assistantIndex < 0
+        ? [...snapshot, assistantMessage]
+        : snapshot.map(message => message.id === assistantId ? assistantMessage : message);
+      saveMessages(updated);
+      setFailedTurn(null);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : "Unable to reach CineTaste AI.");
+      setFailedTurn({ turnId, userMessageId, messagesSnapshot: snapshot, confirmationToken, cancelTask });
     } finally {
-      clearTimeout(timeoutId);
-      abortControllerRef.current = null;
+      activeTaskRef.current = null;
       requestInFlightRef.current = false;
       setIsLoading(false);
-      setTimeout(() => {
-        textareaRef.current?.focus();
-      }, 50);
+      setProgress(undefined);
+      setTimeout(() => textareaRef.current?.focus(), 50);
     }
   };
 
-  // Submit new user message
   const handleSendMessage = async (textToSend?: string) => {
     const rawContent = (textToSend || input).trim();
-    if (!rawContent || requestInFlightRef.current || isLoading || confirmingActionId) return;
-
+    if (!rawContent || requestInFlightRef.current || confirmingActionId) return;
     setInput("");
     setFailedTurn(null);
     const { turnId, userMessage, nextMessages } = createUserTurn(messages, rawContent);
@@ -384,96 +407,30 @@ export function CineTasteChatbot() {
     await executeChatTurn(turnId, nextMessages, userMessage.id);
   };
 
-  // Retry failed turn without duplicating the user message
   const handleRetryTurn = async () => {
-    if (requestInFlightRef.current || isLoading || confirmingActionId) return;
     const retry = prepareRetryTurn(failedTurn);
     if (!retry || !failedTurn) return;
-    await executeChatTurn(retry.turnId, retry.messagesToSend, failedTurn.userMessageId);
+    await executeChatTurn(retry.turnId, retry.messagesToSend, failedTurn.userMessageId, failedTurn.confirmationToken, failedTurn.cancelTask);
   };
 
-  const handleConfirmAction = async (messageId: string, confirmation: PendingConfirmation) => {
-    if (confirmingActionId || isLoading) return;
+  const handleConfirmation = async (messageId: string, confirmation: PendingConfirmation, cancel = false) => {
+    if (requestInFlightRef.current || confirmingActionId) return;
+    const turnId = messages.find(message => message.id === messageId)?.turnId;
+    const original = messages.find(message => message.role === "user" && message.turnId === turnId && message.taskKey);
+    if (!turnId || !original) {
+      setErrorMessage("This confirmation expired. Ask CineTaste to verify the saved state first.");
+      return;
+    }
     setConfirmingActionId(confirmation.actionId);
-    setErrorMessage(null);
     try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          confirmAction: { confirmationToken: confirmation.confirmationToken },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to confirm action.");
-      }
-
-      if (Array.isArray(data.invalidate) || Array.isArray(data.toolExecutions)) {
-        syncAgentMutations(data.invalidate || [], data.toolExecutions || []);
-      }
-
-      const nextMessages = messages.map((msg) =>
-        msg.id === messageId
-          ? {
-              ...msg,
-              resolvedConfirmations: {
-                ...(msg.resolvedConfirmations || {}),
-                [confirmation.actionId]: "confirmed" as const,
-              },
-            }
-          : msg
-      );
-
-      const followUpMessage: ChatMessage = {
-        id: `assistant_${Date.now()}`,
-        role: "assistant",
-        content: data.reply || "Action confirmed.",
-        timestamp: Date.now(),
-        toolExecutions: Array.isArray(data.toolExecutions) ? data.toolExecutions : undefined,
-      };
-
-      saveMessages([...nextMessages, followUpMessage]);
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Failed to execute confirmed action.");
+      await executeChatTurn(turnId, messages, original.id, cancel ? undefined : confirmation.confirmationToken, cancel);
     } finally {
       setConfirmingActionId(null);
     }
   };
 
-  const handleCancelConfirmation = async (messageId: string, confirmation: PendingConfirmation) => {
-    if (confirmingActionId) return;
-    setConfirmingActionId(confirmation.actionId);
-    try {
-      await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cancelAction: { confirmationToken: confirmation.confirmationToken },
-        }),
-      }).catch(() => {});
-    } finally {
-      setConfirmingActionId(null);
-    }
-    const nextMessages = messages.map((msg) =>
-      msg.id === messageId
-        ? {
-            ...msg,
-            resolvedConfirmations: {
-              ...(msg.resolvedConfirmations || {}),
-              [confirmation.actionId]: "cancelled" as const,
-            },
-          }
-        : msg
-    );
-    const cancelNote: ChatMessage = {
-      id: `assistant_${crypto.randomUUID()}`,
-      role: "assistant",
-      content: `Cancelled: ${confirmation.entityTitle ? `"${confirmation.entityTitle}" was not modified.` : "No changes were made."}`,
-      timestamp: Date.now(),
-    };
-    saveMessages([...nextMessages, cancelNote]);
-  };
+  const handleConfirmAction = (messageId: string, confirmation: PendingConfirmation) => handleConfirmation(messageId, confirmation);
+  const handleCancelConfirmation = (messageId: string, confirmation: PendingConfirmation) => handleConfirmation(messageId, confirmation, true);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -663,6 +620,7 @@ export function CineTasteChatbot() {
                 const { text, followUps } = isUser
                   ? { text: m.content, followUps: [] }
                   : parseAssistantMessage(m.content);
+                const visibleBadges = isUser || m.operationReport?.length ? [] : getVisibleToolBadges(text, m.toolExecutions);
 
                 return (
                   <div
@@ -690,9 +648,9 @@ export function CineTasteChatbot() {
                       ) : (
                         <>
                           <MarkdownContent content={text} />
-                          {m.toolExecutions && m.toolExecutions.length > 0 && (
+                          {visibleBadges.length > 0 && (
                             <div className="mt-2 pt-2 border-t border-white/10 space-y-1">
-                              {m.toolExecutions.map((exec, idx) => (
+                              {visibleBadges.map((exec, idx) => (
                                 <div
                                   key={idx}
                                   className={cn(
@@ -715,6 +673,24 @@ export function CineTasteChatbot() {
                                 </div>
                               ))}
                             </div>
+                          )}
+                          {!!m.operationReport?.length && (
+                            <details className="mt-2.5 border-t border-white/10 pt-2 text-xs">
+                              <summary className="cursor-pointer text-emerald-300">Verified operation report</summary>
+                              <ol className="mt-2 space-y-2 pl-4 list-decimal">
+                                {m.operationReport.map(operation => (
+                                  <li key={operation.id} className="break-words">
+                                    <p className="font-medium">{operation.step || operation.tool} · {operation.status}</p>
+                                    {operation.expected != null && <p>Expected {JSON.stringify(operation.expected)}</p>}
+                                    <p>{operation.summary || "Awaiting execution."}</p>
+                                    {operation.actual != null && <details>
+                                      <summary className="cursor-pointer">Stored result</summary>
+                                      <pre className="whitespace-pre-wrap break-all">{JSON.stringify(operation.actual, null, 2)}</pre>
+                                    </details>}
+                                  </li>
+                                ))}
+                              </ol>
+                            </details>
                           )}
                           {m.pendingConfirmations && m.pendingConfirmations.length > 0 && (
                             <div className="mt-2.5 pt-2 border-t border-white/10 space-y-2">
@@ -791,7 +767,7 @@ export function CineTasteChatbot() {
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
-                  <span className="ml-1 text-[11px] text-muted-foreground/80">Working on your request...</span>
+                  <span className="ml-1 text-[11px] text-muted-foreground/80">{progress ? `${progress.completed} operations verified${progress.pending ? ` - ${progress.pending} queued` : ""}` : "Working on your request..."}</span>
                   <button
                     type="button"
                     onClick={handleCancelPendingRequest}

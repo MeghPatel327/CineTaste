@@ -1,6 +1,26 @@
 import { type MovieRow, getUserMovies, updateMovie } from "./movieRepository";
 import { ApiError } from "@/lib/ApiError";
-import { withIdempotency } from "@/lib/idempotency";
+import { withExclusiveReservation, withIdempotency } from "@/lib/idempotency";
+
+/** Serialize every queue-affecting mutation for an authenticated owner. */
+export async function withQueueMutation<T>(userId: number, username: string, operation: () => Promise<T>): Promise<T> {
+  return withExclusiveReservation(userId, "queue_lock", "queue", async abandoned => {
+    if (abandoned) await migrateQueueData(username);
+    else await renumberQueue(username);
+    try {
+      return await operation();
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        try {
+          await migrateQueueData(username);
+        } catch {
+          // The next queue mutation verifies and repairs ranks before making changes.
+        }
+      }
+      throw error;
+    }
+  });
+}
 
 /**
  * Get all pending movies ordered by watch_order_rank
@@ -9,7 +29,7 @@ export async function getPendingQueue(username: string): Promise<MovieRow[]> {
   const movies = await getUserMovies(username);
   return movies
     .filter((m) => m.status === "pending")
-    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0));
+    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0) || a.id - b.id);
 }
 
 /**
@@ -19,14 +39,16 @@ export async function getPendingQueue(username: string): Promise<MovieRow[]> {
 export async function renumberQueue(username: string): Promise<void> {
   const pending = await getPendingQueue(username);
   
-  for (let i = 0; i < pending.length; i++) {
-    const expectedRank = i + 1;
-    if (pending[i].watch_order_rank !== expectedRank) {
-      await updateMovie(pending[i].id, {
-        watch_order_rank: expectedRank,
-      });
-    }
+  await writeQueueRanks(pending);
+}
+
+async function writeQueueRanks(queue: MovieRow[]): Promise<MovieRow[]> {
+  const updated: MovieRow[] = [];
+  for (const [index, movie] of queue.entries()) {
+    const rank = index + 1;
+    updated.push(movie.watch_order_rank === rank ? movie : await updateMovie(movie.id, { watch_order_rank: rank }));
   }
+  return updated;
 }
 
 /**
@@ -46,7 +68,7 @@ async function moveMovieUpCore(movieId: number, userId: number, username: string
 
   const pending = movies
     .filter((m) => m.status === "pending")
-    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0));
+    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0) || a.id - b.id);
   const currentIndex = pending.findIndex((m) => m.id === movieId);
 
   if (currentIndex <= 0) {
@@ -62,15 +84,7 @@ async function moveMovieUpCore(movieId: number, userId: number, username: string
   reordered[currentIndex - 1] = movie;
   reordered[currentIndex] = previousMovie;
 
-  await Promise.all(
-    reordered.map((m, idx) => {
-      const targetRank = idx + 1;
-      if (m.watch_order_rank !== targetRank) {
-        return updateMovie(m.id, { watch_order_rank: targetRank });
-      }
-      return Promise.resolve(m);
-    })
-  );
+  await writeQueueRanks(reordered);
 
   return {
     moved: { ...movie, watch_order_rank: newMovedRank },
@@ -92,7 +106,7 @@ export async function moveMovieUp(
     "move_movie_up",
     idempotencyKey,
     { movieId },
-    () => moveMovieUpCore(movieId, userId, username)
+    () => withQueueMutation(userId, username, () => moveMovieUpCore(movieId, userId, username))
   );
 }
 
@@ -113,7 +127,7 @@ async function moveMovieDownCore(movieId: number, userId: number, username: stri
 
   const pending = movies
     .filter((m) => m.status === "pending")
-    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0));
+    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0) || a.id - b.id);
   const currentIndex = pending.findIndex((m) => m.id === movieId);
 
   if (currentIndex >= pending.length - 1) {
@@ -128,15 +142,7 @@ async function moveMovieDownCore(movieId: number, userId: number, username: stri
   reordered[currentIndex] = nextMovie;
   reordered[currentIndex + 1] = movie;
 
-  await Promise.all(
-    reordered.map((m, idx) => {
-      const targetRank = idx + 1;
-      if (m.watch_order_rank !== targetRank) {
-        return updateMovie(m.id, { watch_order_rank: targetRank });
-      }
-      return Promise.resolve(m);
-    })
-  );
+  await writeQueueRanks(reordered);
 
   return {
     moved: { ...movie, watch_order_rank: newMovedRank },
@@ -158,7 +164,7 @@ export async function moveMovieDown(
     "move_movie_down",
     idempotencyKey,
     { movieId },
-    () => moveMovieDownCore(movieId, userId, username)
+    () => withQueueMutation(userId, username, () => moveMovieDownCore(movieId, userId, username))
   );
 }
 
@@ -184,15 +190,7 @@ async function moveQueueItemToPositionCore(
   const [item] = reordered.splice(currentIndex, 1);
   reordered.splice(clampedIdx, 0, item);
 
-  const updatedQueue = await Promise.all(
-    reordered.map(async (m, idx) => {
-      const targetRank = idx + 1;
-      if (m.watch_order_rank !== targetRank) {
-        await updateMovie(m.id, { watch_order_rank: targetRank });
-      }
-      return { ...m, watch_order_rank: targetRank };
-    })
-  );
+  const updatedQueue = await writeQueueRanks(reordered);
 
   return {
     moved: updatedQueue[clampedIdx],
@@ -212,7 +210,7 @@ export async function moveQueueItemToPosition(
     "move_queue_position",
     idempotencyKey,
     { movieId, targetPosition },
-    () => moveQueueItemToPositionCore(movieId, targetPosition, username)
+    () => withQueueMutation(userId, username, () => moveQueueItemToPositionCore(movieId, targetPosition, username))
   );
 }
 
@@ -245,15 +243,7 @@ async function reorderQueueCore(
     }
   }
 
-  return Promise.all(
-    reordered.map(async (m, idx) => {
-      const targetRank = idx + 1;
-      if (m.watch_order_rank !== targetRank) {
-        await updateMovie(m.id, { watch_order_rank: targetRank });
-      }
-      return { ...m, watch_order_rank: targetRank };
-    })
-  );
+  return writeQueueRanks(reordered);
 }
 
 export async function reorderQueue(
@@ -267,7 +257,7 @@ export async function reorderQueue(
     "reorder_queue",
     idempotencyKey,
     { orderedMovieIds },
-    () => reorderQueueCore(orderedMovieIds, username)
+    () => withQueueMutation(userId, username, () => reorderQueueCore(orderedMovieIds, username))
   );
 }
 
@@ -311,14 +301,7 @@ export async function handleStatusChange(
     }
 
     // Shift every pending movie ranked above the removed one down by 1
-    const below = movies.filter(
-      (m) => m.status === "pending" && (m.watch_order_rank ?? 0) > removedRank
-    );
-    await Promise.all(
-      below.map((m) =>
-        updateMovie(m.id, { watch_order_rank: (m.watch_order_rank ?? 0) - 1 })
-      )
-    );
+    await renumberQueue(username);
     return;
   }
 

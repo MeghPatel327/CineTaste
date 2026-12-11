@@ -23,6 +23,14 @@ export function generateIdempotencyKey(): string {
   return crypto.randomUUID();
 }
 
+export async function getServerActionKey(scope: "chat" | "manual") {
+  const response = await fetch(`/api/action-key?scope=${scope}`, { cache: "no-store" });
+  if (!response.ok) throw new Error("Could not start a protected action.");
+  const { key } = await response.json();
+  if (typeof key !== "string") throw new Error("Invalid action identity.");
+  return key;
+}
+
 function stablePayloadString(payload: unknown): string {
   if (payload === null) return "null";
   if (payload === undefined) return "undefined";
@@ -55,12 +63,16 @@ export function useIdempotentMutation() {
 
       const actionSignature = `${scopeKey}:${stablePayloadString(payload)}`;
       const existing = actionsRef.current.get(actionSignature);
-      const key = existing ? existing.key : generateIdempotencyKey();
-
-      actionsRef.current.set(actionSignature, { key, status: "pending" });
+      const hasUncertainAction = [...actionsRef.current].some(([signature, action]) =>
+        signature.startsWith(`${scopeKey}:`) && action.status === "uncertain"
+      );
+      if (hasUncertainAction && !existing) return { response: null, blocked: true };
       inFlightRef.current.add(scopeKey);
+      let key = existing?.key;
 
       try {
+        key ??= await getServerActionKey("manual");
+        actionsRef.current.set(actionSignature, { key, status: "pending" });
         const response = await fetcher(key);
         if (response.status === 409) {
           // Retain key for IDEMPOTENCY_IN_PROGRESS; release on definitive CONFLICT
@@ -74,7 +86,7 @@ export function useIdempotentMutation() {
           }
           if (errorCode === "IDEMPOTENCY_IN_PROGRESS" || errorCode === "IN_PROGRESS") {
             actionsRef.current.set(actionSignature, { key, status: "uncertain" });
-          } else {
+          } else if (errorCode !== "IDEMPOTENCY_BUSY") {
             actionsRef.current.delete(actionSignature);
           }
         } else if (response.status < 500) {
@@ -84,7 +96,7 @@ export function useIdempotentMutation() {
         }
         return { response, blocked: false };
       } catch (error) {
-        actionsRef.current.set(actionSignature, { key, status: "uncertain" });
+        if (key) actionsRef.current.set(actionSignature, { key, status: "uncertain" });
         throw error;
       } finally {
         inFlightRef.current.delete(scopeKey);
@@ -93,7 +105,11 @@ export function useIdempotentMutation() {
     []
   );
 
-  return { run };
+  const settle = useCallback((actionType: string, entityId: string | number, payload: unknown) => {
+    actionsRef.current.delete(`${actionType}:${entityId}:${stablePayloadString(payload)}`);
+  }, []);
+
+  return { run, settle };
 }
 
 /**
