@@ -1,13 +1,17 @@
-import { withLogger } from "@/lib/apiWrapper";
 import { NextRequest } from "next/server";
 import { successResponse, handleApiError, errorResponse } from "@/lib/apiResponse";
 import { getSession } from "@/lib/session";
 import { moveMovieUp, moveMovieDown } from "@/features/movies/queueService";
+import { withLogger } from "@/lib/apiWrapper";
 
-export async function POST(
+function getIdempotencyKey(req: NextRequest): string | undefined {
+  return req.headers.get("Idempotency-Key") || req.headers.get("idempotency-key") || undefined;
+}
+
+export const POST = withLogger(async (
   req: NextRequest,
   { params }: { params: Promise<{ movieId: string }> }
-) {
+) => {
   const session = await getSession();
   if (!session) return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
 
@@ -15,17 +19,18 @@ export async function POST(
     const { movieId } = await params;
     const movieIdNum = parseInt(movieId, 10);
     const { direction } = await req.json();
+    const idempotencyKey = getIdempotencyKey(req);
 
     if (direction === "up") {
-      const result = await moveMovieUp(movieIdNum, session.username);
-      return successResponse(result, "Movie moved up");
+      const result = await moveMovieUp(movieIdNum, session.userId, session.username, idempotencyKey);
+      return successResponse(result.data, "Movie moved up");
     } else if (direction === "down") {
-      const result = await moveMovieDown(movieIdNum, session.username);
-      return successResponse(result, "Movie moved down");
+      const result = await moveMovieDown(movieIdNum, session.userId, session.username, idempotencyKey);
+      return successResponse(result.data, "Movie moved down");
     } else {
       return errorResponse("Invalid direction", 400, "INVALID_DIRECTION");
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     return handleApiError(error);
   }
-}
+}, "queue-move");

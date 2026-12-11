@@ -18,16 +18,20 @@ export const GET = withLogger(async (req: NextRequest) => {
       return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
     }
 
-    const user = await getUserById(session.userId);
+    const [user, movies, profileRecord] = await Promise.all([
+      getUserById(session.userId),
+      getUserMovies(session.username),
+      getRecommendationProfile(session.username),
+    ]);
     if (!user) {
       return errorResponse("User not found", 404, "USER_NOT_FOUND");
     }
 
-    const [dashboardData, movies, profileRecord] = await Promise.all([
-      getDashboardStatsService(session.username),
-      getUserMovies(session.username),
-      getRecommendationProfile(session.username),
-    ]);
+    const dashboardData = await getDashboardStatsService(session.username, {
+      preloadedMovies: movies,
+      preloadedProfile: profileRecord,
+      includeRecommendations: false,
+    });
 
     // Automatically regenerate and upgrade any stale or legacy profiles in Baserow
     if (!profileRecord || profileRecord.engine_version !== "4.0") {

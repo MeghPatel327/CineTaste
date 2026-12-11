@@ -1,4 +1,4 @@
-import { baserowGetAll, baserowCreate, baserowUpdate } from "@/lib/baserow";
+import { baserowCreate, baserowGet, baserowGetAll, baserowUpdate, type FieldSchema } from "@/lib/baserow";
 import { env } from "@/lib/env";
 
 export interface UserRow {
@@ -11,36 +11,34 @@ export interface UserRow {
   last_login: string | null;
 }
 
+export const userRowSchema: FieldSchema = {
+  id: "number",
+  blocked: "boolean",
+};
+
 export async function findUserByUsername(username: string): Promise<UserRow | null> {
   const results = await baserowGetAll<UserRow>(env.BASEROW_USERS_TABLE_ID, {
-    search: username,
-  });
+    filter__username__equal: username,
+  }, userRowSchema);
   return results.find((u) => u.username === username) || null;
 }
 
 export async function createUser(data: Omit<UserRow, "id">): Promise<UserRow> {
-  return baserowCreate<UserRow>(env.BASEROW_USERS_TABLE_ID, data);
+  return baserowCreate<UserRow>(env.BASEROW_USERS_TABLE_ID, data, userRowSchema);
 }
 
 export async function updateUserLastLogin(id: number): Promise<UserRow> {
   return baserowUpdate<UserRow>(env.BASEROW_USERS_TABLE_ID, id, {
     last_login: new Date().toISOString(),
-  });
+  }, userRowSchema);
 }
 
 export async function getUserById(id: number): Promise<UserRow | null> {
-  // Using fetch directly as baserowGet by ID isn't wrapped
-  const url = `${env.BASEROW_API_URL}/api/database/rows/table/${env.BASEROW_USERS_TABLE_ID}/${id}/?user_field_names=true`;
-  const res = await fetch(url, {
-    headers: { Authorization: `Token ${env.BASEROW_API_TOKEN}`, "Content-Type": "application/json" }
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error("Failed to fetch user");
-  return res.json();
+  return baserowGet<UserRow>(env.BASEROW_USERS_TABLE_ID, id, userRowSchema);
 }
 
 export async function updateUserPassword(id: number, password_hash: string): Promise<UserRow> {
   return baserowUpdate<UserRow>(env.BASEROW_USERS_TABLE_ID, id, {
     password_hash,
-  });
+  }, userRowSchema);
 }

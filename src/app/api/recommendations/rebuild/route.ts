@@ -8,12 +8,20 @@ import {
 import { after } from "next/server";
 import { logger } from "@/lib/logger";
 
+import { getSession } from "@/lib/session";
+import { errorResponse } from "@/lib/apiResponse";
+
 export const POST = withLogger(async (req: NextRequest) => {
+  const session = await getSession();
+  if (!session) return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
+
   try {
-    const { username } = await req.json();
-    if (!username) {
-      return NextResponse.json({ error: "username is required" }, { status: 400 });
+    const body = await req.json().catch(() => ({}));
+    const requestedUsername = typeof body?.username === "string" ? body.username : session.username;
+    if (requestedUsername !== session.username && session.role !== "admin") {
+      return errorResponse("Forbidden", 403, "FORBIDDEN");
     }
+    const username = requestedUsername;
 
     after(async () => {
       try {

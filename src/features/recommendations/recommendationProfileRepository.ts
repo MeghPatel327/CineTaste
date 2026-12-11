@@ -1,4 +1,4 @@
-import { baserowCreate, baserowGetAll, baserowUpdate } from "@/lib/baserow";
+import { baserowCreate, baserowGetAll, baserowUpdate, type FieldSchema } from "@/lib/baserow";
 import { env } from "@/lib/env";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -20,12 +20,16 @@ export interface RecommendationProfileRow {
   engine_version: string;
 }
 
+const profileRowSchema: FieldSchema = {
+  id: "number",
+};
+
 export const PROFILE_TABLE_ID = env.BASEROW_RECOMMENDATION_PROFILE_TABLE_ID;
 
 export async function getRecommendationProfile(username: string): Promise<RecommendationProfileRow | null> {
   const results = await baserowGetAll<RecommendationProfileRow>(PROFILE_TABLE_ID, {
     search: username,
-  });
+  }, profileRowSchema);
   const profile = results.find(r => r.username === username);
   return profile || null;
 }
@@ -39,11 +43,11 @@ export async function saveRecommendationProfile(
   if (existing && existing.id) {
     return baserowUpdate<RecommendationProfileRow>(PROFILE_TABLE_ID, existing.id, {
       ...data,
-    });
+    }, profileRowSchema);
   } else {
     return baserowCreate<RecommendationProfileRow>(PROFILE_TABLE_ID, {
       ...data,
       generated_at: data.generated_at || now,
-    });
+    }, profileRowSchema);
   }
 }

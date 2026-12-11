@@ -31,6 +31,15 @@ export function handleApiError(error: any): Response {
   if (error && error.name === "ApiError") {
     return errorResponse(error.message, error.statusCode, error.code);
   }
+  if (error && error.name === "IdempotencyError") {
+    const status =
+      error.code === "INVALID_KEY"
+        ? 400
+        : error.code === "STORAGE_UNAVAILABLE"
+          ? 503
+          : 409;
+    return errorResponse(error.message, status, `IDEMPOTENCY_${error.code}`);
+  }
   logger.error({ module: "apiResponse", action: "UNHANDLED_ERROR", status: "FAILED", error });
   return errorResponse("Internal server error", 500, "INTERNAL_ERROR");
 }

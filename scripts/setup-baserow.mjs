@@ -155,7 +155,7 @@ async function main() {
     await createField(recSetsTableId, 'generation_model', 'text');
     await createField(recSetsTableId, 'item_count', 'number', { number_decimal_places: 0 });
 
-    // Update .env
+    // Update .env (without idempotency table - use npm run setup-idempotency instead)
     updateEnv({
       BASEROW_USERS_TABLE_ID: usersTableId,
       BASEROW_MOVIES_TABLE_ID: moviesTableId,

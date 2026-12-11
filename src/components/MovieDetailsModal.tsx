@@ -12,6 +12,7 @@ import { Star, Clock, Calendar, Globe, ExternalLink, Plus, Edit, Play, X, Trash2
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/appStore";
 import { useScreenContext } from "@/lib/screenContext";
+import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 // Shared TMDB detail cache (module-level, persists across navigations)
 const detailsCache = new Map<string, any>();
@@ -46,6 +47,9 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
   const [watchLink, setWatchLink] = useState("");
   const [isFormExiting, setIsFormExiting] = useState(false);
 
+  // Centralized idempotent mutation lifecycle
+  const mutation = useIdempotentMutation();
+
   const closeForm = () => {
     if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       setIsAdding(false);
@@ -78,6 +82,39 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
       setCurrentMovie(null);
     }
   }, [isOpen, setCurrentMovie]);
+
+  // Keep open modal in sync with AI chatbot mutations
+  useEffect(() => {
+    if (!isOpen) return;
+    const onAgentMutated = (e: Event) => {
+      const detail = (e as CustomEvent).detail as {
+        invalidate?: string[];
+        toolExecutions?: Array<{ toolName: string; status: string; entityId?: number; updatedMovie?: any }>;
+      } | undefined;
+      const currentLibId = data?.libraryData?.id;
+      const execs = detail?.toolExecutions || [];
+      for (const exec of execs) {
+        if (exec.status !== "executed" && exec.status !== "replayed") continue;
+        if (exec.toolName === "remove_from_library" && currentLibId && exec.entityId === currentLibId) {
+          detailsCache.delete(`${type}_${tmdbId}`);
+          setData((prev: any) => (prev ? { ...prev, inLibrary: false, libraryData: null } : prev));
+          return;
+        }
+        if (exec.updatedMovie && (exec.updatedMovie.id === currentLibId || Number(exec.updatedMovie.tmdb_id) === tmdbId)) {
+          const cacheKey = `${type}_${tmdbId}`;
+          setData((prev: any) => {
+            if (!prev) return prev;
+            const updated = { ...prev, inLibrary: true, libraryData: exec.updatedMovie };
+            detailsCache.set(cacheKey, updated);
+            return updated;
+          });
+          return;
+        }
+      }
+    };
+    window.addEventListener("cinetaste:agent-mutated", onAgentMutated);
+    return () => window.removeEventListener("cinetaste:agent-mutated", onAgentMutated);
+  }, [isOpen, data?.libraryData?.id, type, tmdbId]);
 
   // Keep screen context in sync with the currently viewed movie/show details
   useEffect(() => {
@@ -115,21 +152,36 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
         overview: data.overview,
       };
 
-      const res = await fetch("/api/movies", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const outcome = await mutation.run("add_movie", tmdbId, payload, (key) =>
+        fetch("/api/movies", withIdempotencyKey({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
 
-      const result = await res.json();
-      if (res.ok) {
-        toast.success("Added to library");
-        closeForm();
-        detailsCache.delete(`${type}_${tmdbId}`);
-        fetchDetails(`${type}_${tmdbId}`);
-        if (onUpdated) onUpdated();
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
       } else {
-        toast.error(result.message || "Failed to add movie");
+        const result = await res.json();
+        if (res.ok) {
+          toast.success("Added to library");
+          closeForm();
+          detailsCache.delete(`${type}_${tmdbId}`);
+          fetchDetails(`${type}_${tmdbId}`);
+          if (onUpdated) onUpdated();
+        } else {
+          toast.error(result.message || "Failed to add movie");
+        }
       }
     } catch (err) {
       toast.error("Error adding movie");
@@ -160,21 +212,37 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
         watch_link: watchLink || null,
       };
 
-      const res = await fetch(`/api/movies/${data.libraryData.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const movieId = data.libraryData.id;
+      const outcome = await mutation.run("update_movie", movieId, payload, (key) =>
+        fetch(`/api/movies/${movieId}`, withIdempotencyKey({
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
 
-      const result = await res.json();
-      if (res.ok) {
-        toast.success("Movie updated");
-        closeForm();
-        detailsCache.delete(`${type}_${tmdbId}`);
-        fetchDetails(`${type}_${tmdbId}`);
-        if (onUpdated) onUpdated();
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
       } else {
-        toast.error(result.message || "Failed to update movie");
+        const result = await res.json();
+        if (res.ok) {
+          toast.success("Movie updated");
+          closeForm();
+          detailsCache.delete(`${type}_${tmdbId}`);
+          fetchDetails(`${type}_${tmdbId}`);
+          if (onUpdated) onUpdated();
+        } else {
+          toast.error(result.message || "Failed to update movie");
+        }
       }
     } catch (err) {
       toast.error("Error updating movie");
@@ -187,12 +255,27 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
     if (!data?.libraryData || movingRank) return;
     setMovingRank(true);
     try {
-      const res = await fetch(`/api/queue/${data.libraryData.id}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ direction }),
-      });
-      if (res.ok) {
+      const movieId = data.libraryData.id;
+      const outcome = await mutation.run(`move_movie_${direction}`, movieId, { movieId, direction }, (key) =>
+        fetch(`/api/queue/${movieId}`, withIdempotencyKey({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ direction }),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+      
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
+      } else if (res.ok) {
         const json = await res.json();
         const { moved, swapped } = json.data as { moved: any; swapped: any };
 
@@ -235,8 +318,25 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
 
     setRemoving(true);
     try {
-      const res = await fetch(`/api/movies/${data.libraryData.id}`, { method: "DELETE" });
-      if (res.ok) {
+      const movieId = data.libraryData.id;
+      const outcome = await mutation.run("delete_movie", movieId, { movieId }, (key) =>
+        fetch(`/api/movies/${movieId}`, withIdempotencyKey({
+          method: "DELETE",
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+      
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
+      } else if (res.ok) {
         toast.success("Removed from library");
         detailsCache.delete(`${type}_${tmdbId}`);
         if (onUpdated) onUpdated();
@@ -357,11 +457,11 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
         <ErrorState title="Failed to load" message="Could not fetch movie details." onRetry={() => fetchDetails(`${type}_${tmdbId}`)} />
       ) : (
         <div className="flex flex-col gap-8 pb-8">
-          
+
           {/* Hero Section */}
           <div className="relative rounded-t-xl md:rounded-xl overflow-hidden bg-black/90">
             {data.backdrop_url && (
-              <div 
+              <div
                 className="absolute inset-0 opacity-40 bg-cover bg-center"
                 style={{ backgroundImage: `url(${data.backdrop_url})` }}
               />
@@ -374,19 +474,19 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <div className="w-full aspect-[2/3] bg-secondary rounded-lg flex items-center justify-center text-muted-foreground shadow-2xl">No Poster</div>
                 )}
               </div>
-              
+
               <div className="flex-1 text-center md:text-left text-white drop-shadow-md">
                 <h2 className="text-3xl md:text-5xl font-bold mb-2">{data.title}</h2>
                 {data.original_title && data.original_title !== data.title && (
                   <p className="text-white/70 italic mb-4">{data.original_title}</p>
                 )}
-                
+
                 {data.tagline && <p className="text-lg italic text-white/90 mb-6">"{data.tagline}"</p>}
-                
+
                 <div className="flex flex-wrap items-center justify-center md:justify-start gap-4 text-sm font-medium mb-6">
-                  <a 
+                  <a
                     href={`https://www.themoviedb.org/${data.type === "series" ? "tv" : "movie"}/${data.tmdb_id}`}
-                    target="_blank" 
+                    target="_blank"
                     rel="noreferrer"
                     className="flex items-center gap-1 bg-white/20 px-3 py-1 rounded-full hover:bg-white/30 transition text-white"
                     title="View on TMDB"
@@ -397,31 +497,22 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <div className="flex items-center gap-1 bg-white/20 px-3 py-1 rounded-full"><Clock className="w-4 h-4" /> {data.runtime} min</div>
                   <div className="flex items-center gap-1 bg-white/20 px-3 py-1 rounded-full"><Globe className="w-4 h-4" /> {data.film_industry}</div>
                 </div>
-                
+
                 <p className="text-white/80 mb-6">{data.genres}</p>
-                
+
                 {isAdding || isEditing ? (
                   <form
                     key={isEditing ? "edit" : "add"}
                     onSubmit={isEditing ? handleEditSave : handleSave}
                     onAnimationEnd={handleFormAnimationEnd}
-                    className={cn(
-                      "bg-black/60 p-4 rounded-xl border border-white/10 space-y-4 w-full max-w-md mx-auto md:mx-0",
-                      isFormExiting ? "animate-form-out" : "animate-form-in"
-                    )}
+                    className="space-y-4 md:space-y-5 w-full max-w-md mx-auto md:mx-0"
                   >
-                    <div className="flex justify-between items-center mb-2">
-                      <h4 className="font-bold text-lg">{isEditing ? "Edit in Library" : "Add to Library"}</h4>
-                      <Button type="button" variant="ghost" size="sm" className="h-8 w-8 p-0 text-white hover:bg-white/20" onClick={closeForm}>
-                        <X className="w-4 h-4" />
-                      </Button>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4 text-left">
+                    <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <label className="text-xs font-medium mb-1 block text-white/70">Status</label>
-                        <select 
-                          className="flex h-9 w-full rounded-md border border-white/20 bg-black/50 px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-primary text-white"
-                          value={status} 
+                        <label className="text-sm font-medium mb-1 block">Status</label>
+                        <select
+                          className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={status}
                           onChange={e => setStatus(e.target.value as any)}
                         >
                           <option value="pending">Pending</option>
@@ -433,240 +524,259 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                       </div>
                       {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
                         <div>
-                          <label className="text-xs font-medium mb-1 block text-white/70">Rating (0-10)</label>
-                          <Input type="number" min="0" max="10" value={rating} onChange={e => setRating(parseFloat(e.target.value) || 0)} className="h-9 bg-black/50 border-white/20 text-white" />
+                          <label className="text-sm font-medium mb-1 block">Rating (0-10)</label>
+                          <Input
+                            type="number"
+                            min="0"
+                            max="10"
+                            step="0.5"
+                            value={rating}
+                            onChange={e => setRating(parseFloat(e.target.value) || 0)}
+                          />
                         </div>
                       )}
                     </div>
+
                     {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
-                      <div className="text-left">
-                        <label className="text-xs font-medium mb-1 block text-white/70">Personal Review (Optional)</label>
+                      <div>
+                        <label className="text-sm font-medium mb-1 block">Personal Review (Optional)</label>
                         <textarea
-                          rows={3}
+                          rows={4}
                           placeholder="Your thoughts on this title..."
                           value={personalReview}
                           onChange={e => setPersonalReview(e.target.value)}
-                          className="flex w-full rounded-md border border-white/20 bg-black/50 px-3 py-2 text-sm text-white placeholder:text-white/40 focus:outline-none focus:ring-2 focus:ring-primary resize-none"
+                          className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-none"
                         />
                       </div>
                     )}
+
                     {(status === "pending" || status === "watching" || status === "on_hold") && (
-                      <div className="text-left">
-                        <label className="text-xs font-medium mb-1 block text-white/70">Personal Watch Link (Optional)</label>
-                        <Input type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} className="h-9 bg-black/50 border-white/20 text-white" />
+                      <div>
+                        <label className="text-sm font-medium mb-1 block">Personal Watch Link (Optional)</label>
+                        <Input type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} />
                       </div>
                     )}
-                    <div className="pt-2">
-                      <Button type="submit" className="w-full bg-primary hover:bg-primary/90" disabled={saving}>
-                        {saving ? <BrandLogo variant="compact" className="w-4 h-4 mr-2" imageClassName="animate-[spin_2.5s_linear_infinite]" /> : isEditing ? <Edit className="w-4 h-4 mr-2" /> : <Plus className="w-4 h-4 mr-2" />}
-                        {isEditing ? "Update Library" : "Save to Library"}
+
+                    <div className="flex gap-4 pt-4">
+                      <Button type="button" variant="outline" onClick={closeForm} disabled={saving} className="flex-1">
+                        Cancel
+                      </Button>
+                      <Button type="submit" className="flex-1" disabled={saving}>
+                        {saving ? "Saving..." : isEditing ? "Update" : "Add to Library"}
                       </Button>
                     </div>
                   </form>
-                ) : (
-                  <div className="flex flex-col items-center md:items-start gap-2">
-                    {/* Row 1: primary actions */}
-                    <div className="flex flex-wrap justify-center md:justify-start gap-3">
-                      {data.inLibrary ? (
-                        <>
-                          <Button className="modal-btn-stagger bg-primary hover:bg-primary/90 text-primary-foreground" onClick={startEditing}><Edit className="w-4 h-4 mr-2"/> Edit</Button>
-                          <Button variant="destructive" className="modal-btn-stagger" onClick={handleRemove} disabled={removing}>
-                            <Trash2 className="w-4 h-4 mr-2" />
-                            {removing ? "Removing" : "Remove"}
+                ) : data.libraryData ? (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-center md:justify-start gap-4">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium">Status:</span>
+                        <span className="px-3 py-1 rounded-full bg-primary/20 text-primary text-sm font-medium capitalize">
+                          {data.libraryData.status}
+                        </span>
+                      </div>
+                      {(data.libraryData.status === "completed" || data.libraryData.status === "dropped" || data.libraryData.status === "watching" || data.libraryData.status === "on_hold") && Number(data.libraryData.rating) > 0 && (
+                        <div className="flex items-center gap-2">
+                          <Star className="w-4 h-4 text-yellow-400 fill-yellow-400" />
+                          <span className="text-sm font-medium">{Number(data.libraryData.rating).toFixed(1)}/10</span>
+                        </div>
+                      )}
+                      {data.libraryData.status === "pending" && data.libraryData.watch_order_rank && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium">Queue:</span>
+                          <span className="px-3 py-1 rounded-full bg-primary/20 text-primary text-sm font-medium">
+                            #{data.libraryData.watch_order_rank}
+                          </span>
+                          <Button variant="ghost" size="icon" onClick={() => handleMoveRank("up")} disabled={movingRank} title="Move up">
+                            <ChevronUp className="w-4 h-4" />
                           </Button>
-                        </>
-                      ) : (
-                        <Button className="modal-btn-stagger bg-primary hover:bg-primary/90 text-primary-foreground" onClick={() => setIsAdding(true)}><Plus className="w-4 h-4 mr-2"/> Add to Library</Button>
+                          <Button variant="ghost" size="icon" onClick={() => handleMoveRank("down")} disabled={movingRank} title="Move down">
+                            <ChevronDown className="w-4 h-4" />
+                          </Button>
+                        </div>
                       )}
-                      {data.inLibrary && data.libraryData?.watch_link && (
-                        <a href={data.libraryData.watch_link} target="_blank" rel="noreferrer" className="modal-btn-stagger">
-                          <Button variant="secondary" className="bg-white/20 hover:bg-white/30 text-white border-0"><ExternalLink className="w-4 h-4 mr-2" /> Watch Now</Button>
-                        </a>
-                      )}
+                      <Button variant="outline" onClick={startEditing} className="ml-2">
+                        <Edit className="w-4 h-4 mr-2" /> Edit
+                      </Button>
+                      <Button variant="destructive" onClick={handleRemove} disabled={removing} className="ml-2">
+                        <Trash2 className="w-4 h-4 mr-2" /> Remove
+                      </Button>
                     </div>
-                    {/* Row 2: search / stream links */}
-                    {pirateSites.length > 0 && (
-                      <div className="flex flex-wrap justify-center md:justify-start gap-2">
-                        {pirateSites.map((site, i) => (
-                          <a
-                            key={site.id}
-                            href={site.search_url.replace(/\{q\}|\{query\}/g, encodeURIComponent(data.title))}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="modal-btn-stagger"
-                            style={{ animationDelay: `${(i + 2) * 50}ms` }}
-                          >
-                            <Button variant="secondary" size="sm" className="bg-white/10 hover:bg-white/20 text-white border border-white/20 text-xs">
-                              <Globe className="w-3.5 h-3.5 mr-1.5" /> {site.name}
-                            </Button>
-                          </a>
-                        ))}
+                    {typeof data.libraryData.personal_review === "string" && data.libraryData.personal_review.trim() !== "" && (
+                      <div className="pt-3 border-t border-white/10 text-left max-w-2xl mx-auto md:mx-0">
+                        <span className="text-white/60 text-xs uppercase tracking-wider font-semibold block mb-1">
+                          Your Review
+                        </span>
+                        <p className="text-sm text-white/90 leading-relaxed whitespace-pre-line break-words max-h-48 overflow-y-auto pr-1 italic">
+                          &ldquo;{data.libraryData.personal_review}&rdquo;
+                        </p>
                       </div>
                     )}
                   </div>
+                ) : (
+                  <Button onClick={() => setIsAdding(true)} className="w-full md:w-auto" size="lg">
+                    <Plus className="w-5 h-5 mr-2" /> Add to Library
+                  </Button>
                 )}
               </div>
             </div>
           </div>
-          
+
+          {/* Body Content */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 px-4 md:px-0">
-            {/* Left Column: Overview, Cast, Trailer */}
+
+            {/* Left Column: Details & Similar */}
             <div className="lg:col-span-2 space-y-8">
-              
-              <section>
-                <h3 className="text-xl font-bold mb-3">Overview</h3>
-                <p className="text-muted-foreground leading-relaxed">
-                  {data.overview || "No overview available."}
-                </p>
-              </section>
 
-              {data.cast && data.cast.length > 0 && (
-                <section>
-                  <h3 className="text-xl font-bold mb-3">Top Cast</h3>
-                  <div className="flex gap-4 overflow-x-auto pb-4 snap-x hide-scrollbar">
-                    {data.cast.map((c: any) => (
-                      <div key={c.id} className="w-32 shrink-0 snap-start">
-                        {c.profile_url ? (
-                          <img src={c.profile_url} alt={c.name} className="w-full aspect-[2/3] object-cover rounded-lg mb-2 shadow-sm" />
-                        ) : (
-                          <div className="w-full aspect-[2/3] bg-secondary rounded-lg mb-2 flex items-center justify-center text-xs text-muted-foreground">No Photo</div>
-                        )}
-                        <p className="font-bold text-sm line-clamp-1">{c.name}</p>
-                        <p className="text-xs text-muted-foreground line-clamp-2">{c.character}</p>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
+              {/* Overview */}
+              <div className="bg-card border border-border rounded-xl p-6 md:p-8">
+                <h3 className="text-xl font-semibold mb-4">Overview</h3>
+                <p className="text-muted-foreground leading-relaxed whitespace-pre-line">{data.overview || "No overview available."}</p>
 
-              {data.trailer_key && (
-                <section>
-                  <h3 className="text-xl font-bold mb-3 flex items-center gap-2"><Play className="w-5 h-5"/> Official Trailer</h3>
-                  <div className="aspect-video w-full rounded-xl overflow-hidden shadow-md">
-                    <iframe 
-                      src={`https://www.youtube.com/embed/${data.trailer_key}`} 
-                      title="YouTube video player" 
-                      frameBorder="0" 
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" 
-                      allowFullScreen
-                      className="w-full h-full"
-                    ></iframe>
-                  </div>
-                </section>
-              )}
-
-              {data.similar_movies && data.similar_movies.length > 0 && (
-                <section>
-                  <h3 className="text-xl font-bold mb-3">Similar Movies</h3>
-                  <div className="flex gap-4 overflow-x-auto pb-4 snap-x hide-scrollbar">
-                    {data.similar_movies.map((s: any) => (
-                      <div 
-                        key={s.tmdb_id} 
-                        className="w-32 shrink-0 snap-start cursor-pointer group"
-                        onClick={() => onNavigate && onNavigate(s.tmdb_id, type)}
-                      >
-                        {s.poster_url ? (
-                          <img src={s.poster_url} alt={s.title} className="w-full aspect-[2/3] object-cover rounded-lg mb-2 shadow-sm group-hover:ring-2 ring-primary transition" />
-                        ) : (
-                          <div className="w-full aspect-[2/3] bg-secondary rounded-lg mb-2 flex items-center justify-center text-xs text-muted-foreground group-hover:ring-2 ring-primary transition">No Photo</div>
-                        )}
-                        <p className="font-bold text-sm line-clamp-2 group-hover:text-primary transition">{s.title}</p>
-                        <p className="text-xs text-muted-foreground">{s.release_year}</p>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-            </div>
-
-            {/* Right Column: Library Status, Crew, Production */}
-            <div className="space-y-6">
-              
-              {data.inLibrary && (
-                <div className="bg-primary/10 border border-primary/20 p-5 rounded-xl space-y-4">
-                  <h4 className="font-bold flex items-center gap-2 text-primary"><Star className="w-5 h-5"/> Your Library</h4>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground text-xs uppercase tracking-wider">Status</span>
-                      <span className="font-bold capitalize">{data.libraryData.status}</span>
-                    </div>
-                    {data.libraryData.status === 'completed' && (
-                      <div className="flex flex-col">
-                        <span className="text-muted-foreground text-xs uppercase tracking-wider">Your Rating</span>
-                        <span className="font-bold text-yellow-500 flex items-center gap-1"><Star className="w-4 h-4 fill-current" /> {data.libraryData.rating}/10</span>
-                      </div>
-                    )}
-                  </div>
-                  {data.libraryData.status === 'completed' && data.libraryData.personal_review && (
-                    <div className="flex flex-col">
-                      <span className="text-muted-foreground text-xs uppercase tracking-wider mb-1">Your Review</span>
-                      <p className="text-sm leading-relaxed italic text-foreground/80">&ldquo;{data.libraryData.personal_review}&rdquo;</p>
-                    </div>
-                  )}
-                  {data.libraryData.status === 'pending' && (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-muted-foreground text-xs uppercase tracking-wider">Watch Order</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold">#{data.libraryData.watch_order_rank}</span>
-                        <div className="flex flex-col gap-0.5">
-                          <button
-                            onClick={() => handleMoveRank("up")}
-                            disabled={movingRank || data.libraryData.watch_order_rank <= 1}
-                            title="Move up in queue"
-                            className="p-0.5 rounded hover:bg-primary/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors text-primary"
-                          >
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleMoveRank("down")}
-                            disabled={movingRank}
-                            title="Move down in queue"
-                            className="p-0.5 rounded hover:bg-primary/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors text-primary"
-                          >
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="bg-card border border-border p-5 rounded-xl space-y-4">
-                <h4 className="font-bold">Crew</h4>
                 {data.director && (
-                  <div>
-                    <span className="text-muted-foreground text-xs uppercase block">Director</span>
-                    <span className="font-medium">{data.director}</span>
-                  </div>
+                  <p className="mt-4 text-sm"><strong>Director:</strong> {data.director}</p>
                 )}
                 {data.writers && data.writers.length > 0 && (
-                  <div>
-                    <span className="text-muted-foreground text-xs uppercase block">Writers</span>
-                    <span className="font-medium">{data.writers.join(", ")}</span>
+                  <p className="mt-2 text-sm"><strong>Writers:</strong> {data.writers.join(", ")}</p>
+                )}
+                {data.cast && data.cast.length > 0 && (
+                  <div className="mt-4">
+                    <p className="text-sm font-medium mb-2">Top Cast</p>
+                    <div className="flex flex-wrap gap-2">
+                      {data.cast.slice(0, 10).map((actor: any, i: number) => (
+                        <div key={i} className="flex flex-col items-center w-20 shrink-0">
+                          {actor.profile_url ? (
+                            <img src={actor.profile_url} alt={actor.name} className="w-20 h-28 object-cover rounded-lg" />
+                          ) : (
+                            <div className="w-20 h-28 bg-secondary rounded-lg flex items-center justify-center text-xs text-muted-foreground">No Image</div>
+                          )}
+                          <span className="mt-1 text-xs text-center line-clamp-2">{actor.name}</span>
+                          {actor.character && <span className="text-xs text-muted-foreground text-center">{actor.character}</span>}
+                        </div>
+                      ))}
+                    </div>
                   </div>
+                )}
+
+                {data.production_companies && data.production_companies.length > 0 && (
+                  <p className="mt-4 text-sm"><strong>Production Companies:</strong> {data.production_companies.join(", ")}</p>
+                )}
+                {data.production_countries && data.production_countries.length > 0 && (
+                  <p className="mt-2 text-sm"><strong>Production Countries:</strong> {data.production_countries.join(", ")}</p>
                 )}
               </div>
 
-              {(data.production_companies?.length > 0 || data.production_countries?.length > 0) && (
-                <div className="bg-card border border-border p-5 rounded-xl space-y-4">
-                  <h4 className="font-bold">Production</h4>
-                  {data.production_companies?.length > 0 && (
-                    <div>
-                      <span className="text-muted-foreground text-xs uppercase block">Companies</span>
-                      <span className="font-medium text-sm">{data.production_companies.join(", ")}</span>
-                    </div>
-                  )}
-                  {data.production_countries?.length > 0 && (
-                    <div>
-                      <span className="text-muted-foreground text-xs uppercase block">Countries</span>
-                      <span className="font-medium text-sm">{data.production_countries.join(", ")}</span>
-                    </div>
-                  )}
+              {/* Streaming Sites */}
+              <div className="bg-card border border-border rounded-xl p-6 md:p-8">
+                <h3 className="text-xl font-semibold mb-4 flex items-center gap-2">
+                  <Play className="w-5 h-5" /> Where to Watch
+                </h3>
+                {pirateSites.length > 0 ? (
+                  <div className="flex flex-wrap gap-3">
+                    {pirateSites.map((site: any) => (
+                      <a
+                        key={site.id}
+                        href={site.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-lg text-primary hover:bg-primary/20 transition"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                        <span className="font-medium">{site.name}</span>
+                      </a>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-muted-foreground">No streaming sources configured.</p>
+                )}
+              </div>
+
+              {/* Trailer */}
+              {data.trailer_key && (
+                <div className="bg-card border border-border rounded-xl p-6 md:p-8">
+                  <h3 className="text-xl font-semibold mb-4">Trailer</h3>
+                  <div className="relative aspect-video rounded-lg overflow-hidden bg-black">
+                    <iframe
+                      src={`https://www.youtube.com/embed/${data.trailer_key}`}
+                      title="Trailer"
+                      className="absolute inset-0 w-full h-full"
+                      frameBorder="0"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
                 </div>
               )}
-              
+
+              {/* Similar Movies */}
+              {data.similar_movies && data.similar_movies.length > 0 && (
+                <div className="bg-card border border-border rounded-xl p-6 md:p-8">
+                  <h3 className="text-xl font-semibold mb-4">Similar Titles</h3>
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                    {data.similar_movies.map((movie: any) => (
+                      <div key={movie.tmdb_id} className="group cursor-pointer" onClick={() => onNavigate?.(movie.tmdb_id, movie.type)}>
+                        <div className="relative aspect-[2/3] rounded-lg overflow-hidden bg-secondary">
+                          {movie.poster_url ? (
+                            <img src={movie.poster_url} alt={movie.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-muted-foreground">No Poster</div>
+                          )}
+                        </div>
+                        <p className="mt-2 text-sm font-medium line-clamp-1">{movie.title}</p>
+                        <p className="text-xs text-muted-foreground">{movie.release_year}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Column: Poster & Actions */}
+            <div className="space-y-6">
+              {/* Poster (Mobile only - Hero has it on desktop) */}
+              <div className="lg:hidden">
+                {data.poster_url ? (
+                  <img src={data.poster_url} alt={data.title} className="w-full aspect-[2/3] object-cover rounded-xl ct-shadow-md" />
+                ) : (
+                  <div className="w-full aspect-[2/3] bg-secondary rounded-xl flex items-center justify-center text-muted-foreground shadow-2xl">No Poster</div>
+                )}
+              </div>
+
+              {/* Quick Info */}
+              <div className="bg-card border border-border rounded-xl p-6">
+                <h3 className="text-lg font-semibold mb-4">Details</h3>
+                <dl className="space-y-3 text-sm">
+                  <div className="flex justify-between"><dt className="text-muted-foreground">Type</dt><dd className="font-medium capitalize">{data.type}</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-foreground">Release Year</dt><dd className="font-medium">{data.release_year}</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-foreground">Runtime</dt><dd className="font-medium">{data.runtime} min</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-foreground">Language</dt><dd className="font-medium capitalize">{data.original_language}</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-foreground">Film Industry</dt><dd className="font-medium">{data.film_industry}</dd></div>
+                  <div className="flex justify-between"><dt className="text-muted-foreground">TMDB Score</dt><dd className="font-medium">{data.vote_average} ({data.vote_count})</dd></div>
+                </dl>
+              </div>
+
+              {/* Pirate Sites Quick Links */}
+              {pirateSites.length > 0 && (
+                <div className="bg-card border border-border rounded-xl p-6">
+                  <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+                    <ExternalLink className="w-5 h-5" /> Quick Links
+                  </h3>
+                  <div className="space-y-2">
+                    {pirateSites.slice(0, 5).map((site: any) => (
+                      <a
+                        key={site.id}
+                        href={site.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="flex items-center justify-between px-3 py-2 bg-secondary rounded-lg hover:bg-secondary/80 transition"
+                      >
+                        <span className="font-medium">{site.name}</span>
+                        <ExternalLink className="w-4 h-4 text-muted-foreground" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

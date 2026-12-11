@@ -6,6 +6,22 @@ import { logger } from "./logger";
  * Uses the deployed Gemini Web2API service on Vercel.
  */
 
+export class GeminiTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GeminiTimeoutError";
+  }
+}
+
+export class GeminiProviderError extends Error {
+  public readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = "GeminiProviderError";
+    this.statusCode = statusCode;
+  }
+}
+
 interface ChatMessage {
   role: "system" | "user" | "assistant";
   content: string;
@@ -16,6 +32,7 @@ interface GeminiChatOptions {
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 interface GeminiChoice {
@@ -27,15 +44,23 @@ interface GeminiResponse {
 }
 
 export async function geminiChat(options: GeminiChatOptions): Promise<string> {
-  const { messages, temperature = 0.7, maxTokens = 4096, timeoutMs = 30_000 } = options;
+  const { messages, temperature = 0.7, maxTokens = 4096, timeoutMs = 30_000, signal } = options;
 
   if (!env.GEMINI_API_KEY) {
     throw new Error("GEMINI_API_KEY is not configured");
   }
 
   const url = `${env.GEMINI_API_BASE_URL}/chat/completions`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
+
+  const combinedSignal = signal
+    ? AbortSignal.any([timeoutController.signal, signal])
+    : timeoutController.signal;
 
   try {
     const res = await fetch(url, {
@@ -50,22 +75,30 @@ export async function geminiChat(options: GeminiChatOptions): Promise<string> {
         temperature,
         max_tokens: maxTokens,
       }),
-      signal: controller.signal,
+      signal: combinedSignal,
     });
 
     if (!res.ok) {
       const body = await res.text().catch(() => "");
-      throw new Error(`Gemini API returned ${res.status}: ${body.slice(0, 200)}`);
+      throw new GeminiProviderError(res.status, `AI provider returned HTTP ${res.status}: ${body.slice(0, 160)}`);
     }
 
     const data: GeminiResponse = await res.json();
     const content = data?.choices?.[0]?.message?.content;
 
     if (!content) {
-      throw new Error("Gemini returned empty response");
+      throw new GeminiProviderError(502, "AI provider returned an empty response");
     }
 
     return content;
+  } catch (err: unknown) {
+    if (timedOut) {
+      throw new GeminiTimeoutError(`AI provider request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Request was cancelled");
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }

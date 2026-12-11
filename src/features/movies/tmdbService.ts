@@ -56,12 +56,15 @@ const TMDB_BASE_URL = "https://api.themoviedb.org/3";
  * Retry-aware fetch wrapper for TMDB. Retries on network errors and 429/5xx.
  * Uses exponential backoff: 500ms, 1000ms, 2000ms.
  */
-async function tmdbFetchWithRetry(url: string, retries = 3): Promise<Response> {
+async function tmdbFetchWithRetry(url: string, retries = 2): Promise<Response> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(10000),
+        next: { revalidate: 3600 },
+      });
 
       if ((response.status === 429 || response.status >= 500) && attempt < retries) {
         const delay = 500 * Math.pow(2, attempt);
@@ -94,6 +97,7 @@ export async function searchTMDB(query: string): Promise<TMDBResult[]> {
 export async function getTMDBDetails(id: number, type: "movie" | "tv", append = "credits,videos,similar,keywords"): Promise<TMDBDetail | null> {
   if (!env.TMDB_API_KEY) return null;
   const res = await tmdbFetchWithRetry(`${TMDB_BASE_URL}/${type}/${id}?api_key=${env.TMDB_API_KEY}&append_to_response=${append}`);
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error("TMDB details failed");
   return await res.json();
 }

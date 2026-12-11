@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Users, Shield, Link as LinkIcon, Trash, KeyRound } from "lucide-react";
 import { GeminiHealthCard } from "@/features/admin/components/GeminiHealthCard";
+import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 const staggerStyle = (index: number, step = 45) => ({
   "--ct-stagger-delay": `${index * step}ms`,
@@ -20,16 +21,15 @@ export default function AdminPage() {
   const [sites, setSites] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  
+
   const [newSiteName, setNewSiteName] = useState("");
   const [newSiteUrl, setNewSiteUrl] = useState("");
   // Reset password state: key = user id, value = input string
   const [resetPasswords, setResetPasswords] = useState<Record<number, string>>({});
   const [resettingId, setResettingId] = useState<number | null>(null);
 
-  useEffect(() => {
-    fetchAdminData();
-  }, []);
+  // Centralized idempotent mutation lifecycle
+  const mutation = useIdempotentMutation();
 
   const fetchAdminData = async () => {
     setLoading(true);
@@ -39,13 +39,13 @@ export default function AdminPage() {
         fetch("/api/admin/users"),
         fetch("/api/admin/pirate-sites")
       ]);
-      
+
       if (usersRes.ok) {
         setUsers((await usersRes.json()).data);
       } else {
         throw new Error("Failed to load users");
       }
-      
+
       if (sitesRes.ok) {
         setSites((await sitesRes.json()).data);
       } else {
@@ -59,30 +59,62 @@ export default function AdminPage() {
     }
   };
 
+  useEffect(() => {
+    fetchAdminData();
+  }, []);
+
   const updateUserRole = async (id: number, currentRole: string) => {
     const newRole = currentRole === "admin" ? "user" : "admin";
     if (!confirm(`Change role to ${newRole}?`)) return;
-    
-    const res = await fetch(`/api/admin/users/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role: newRole }),
-    });
-    
-    if (res.ok) {
+
+    const payload = { role: newRole };
+    const outcome = await mutation.run("update_user_role", id, payload, (key) =>
+      fetch(`/api/admin/users/${id}`, withIdempotencyKey({
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, key))
+    );
+    if (outcome.blocked || !outcome.response) return;
+    const res = outcome.response;
+
+    if (isIdempotencyError(res)) {
+      const code = await getIdempotencyErrorCode(res);
+      if (code === "IN_PROGRESS") {
+        toast.info("Request already in progress, please wait...");
+      } else if (code === "CONFLICT") {
+        toast.error("Invalid request - please try again");
+      } else {
+        toast.error("Duplicate request detected");
+      }
+    } else if (res.ok) {
       toast.success("Role updated");
       fetchAdminData();
     }
   };
 
   const toggleUserBlock = async (id: number, currentlyBlocked: boolean) => {
-    const res = await fetch(`/api/admin/users/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blocked: !currentlyBlocked }),
-    });
-    
-    if (res.ok) {
+    const payload = { blocked: !currentlyBlocked };
+    const outcome = await mutation.run("toggle_user_block", id, payload, (key) =>
+      fetch(`/api/admin/users/${id}`, withIdempotencyKey({
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, key))
+    );
+    if (outcome.blocked || !outcome.response) return;
+    const res = outcome.response;
+
+    if (isIdempotencyError(res)) {
+      const code = await getIdempotencyErrorCode(res);
+      if (code === "IN_PROGRESS") {
+        toast.info("Request already in progress, please wait...");
+      } else if (code === "CONFLICT") {
+        toast.error("Invalid request - please try again");
+      } else {
+        toast.error("Duplicate request detected");
+      }
+    } else if (res.ok) {
       toast.success("Block status updated");
       fetchAdminData();
     }
@@ -93,12 +125,26 @@ export default function AdminPage() {
     if (!newPassword || newPassword.length < 6) { toast.error("Password must be at least 6 characters"); return; }
     setResettingId(id);
     try {
-      const res = await fetch(`/api/admin/users/${id}/reset-password`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ newPassword }),
-      });
-      if (res.ok) {
+      const outcome = await mutation.run("reset_password", id, { id }, (key) =>
+        fetch(`/api/admin/users/${id}/reset-password`, withIdempotencyKey({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ newPassword }),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
+      } else if (res.ok) {
         toast.success("Password reset successfully");
         setResetPasswords(prev => { const n = { ...prev }; delete n[id]; return n; });
       } else {
@@ -113,13 +159,27 @@ export default function AdminPage() {
     e.preventDefault();
     if (!newSiteName || !newSiteUrl) return;
 
-    const res = await fetch("/api/admin/pirate-sites", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newSiteName, search_url: newSiteUrl, enabled: true }),
-    });
+    const payload = { name: newSiteName, search_url: newSiteUrl, enabled: true };
+    const outcome = await mutation.run("add_site", newSiteName, payload, (key) =>
+      fetch("/api/admin/pirate-sites", withIdempotencyKey({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, key))
+    );
+    if (outcome.blocked || !outcome.response) return;
+    const res = outcome.response;
 
-    if (res.ok) {
+    if (isIdempotencyError(res)) {
+      const code = await getIdempotencyErrorCode(res);
+      if (code === "IN_PROGRESS") {
+        toast.info("Request already in progress, please wait...");
+      } else if (code === "CONFLICT") {
+        toast.error("Invalid request - please try again");
+      } else {
+        toast.error("Duplicate request detected");
+      }
+    } else if (res.ok) {
       toast.success("Site added");
       setNewSiteName("");
       setNewSiteUrl("");
@@ -131,20 +191,53 @@ export default function AdminPage() {
 
   const deleteSite = async (id: number) => {
     if (!confirm("Delete site?")) return;
-    const res = await fetch(`/api/admin/pirate-sites/${id}`, { method: "DELETE" });
-    if (res.ok) {
+    const outcome = await mutation.run("delete_site", id, { id }, (key) =>
+      fetch(`/api/admin/pirate-sites/${id}`, withIdempotencyKey({
+        method: "DELETE",
+      }, key))
+    );
+    if (outcome.blocked || !outcome.response) return;
+    const res = outcome.response;
+
+    if (isIdempotencyError(res)) {
+      const code = await getIdempotencyErrorCode(res);
+      if (code === "IN_PROGRESS") {
+        toast.info("Request already in progress, please wait...");
+      } else if (code === "CONFLICT") {
+        toast.error("Invalid request - please try again");
+      } else {
+        toast.error("Duplicate request detected");
+      }
+    } else if (res.ok) {
       toast.success("Site deleted");
       fetchAdminData();
     }
   };
 
   const toggleSiteEnabled = async (id: number, current: boolean) => {
-    const res = await fetch(`/api/admin/pirate-sites/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: !current }),
-    });
-    if (res.ok) fetchAdminData();
+    const payload = { enabled: !current };
+    const outcome = await mutation.run("toggle_site_enabled", id, payload, (key) =>
+      fetch(`/api/admin/pirate-sites/${id}`, withIdempotencyKey({
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, key))
+    );
+    if (outcome.blocked || !outcome.response) return;
+    const res = outcome.response;
+
+    if (isIdempotencyError(res)) {
+      const code = await getIdempotencyErrorCode(res);
+      if (code === "IN_PROGRESS") {
+        toast.info("Request already in progress, please wait...");
+      } else if (code === "CONFLICT") {
+        toast.error("Invalid request - please try again");
+      } else {
+        toast.error("Duplicate request detected");
+      }
+    } else if (res.ok) {
+      fetchAdminData();
+    }
   };
 
   return (
@@ -325,7 +418,7 @@ export default function AdminPage() {
                             </button>
                           </td>
                           <td className="p-4 text-right">
-                            <Button size="sm" variant="ghost" className="text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 h-8 w-8 p-0" onClick={() => deleteSite(s.id)}>
+                            <Button size="sm" variant="ghost" className="text-rose-400 hover:bg-rose-500/10 h-7 w-7 p-0" onClick={() => deleteSite(s.id)}>
                               <Trash className="w-4 h-4" />
                             </Button>
                           </td>

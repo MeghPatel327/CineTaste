@@ -1,18 +1,29 @@
-import { getUserMovies } from "@/features/movies/movieRepository";
+import { getUserMovies, type MovieRow } from "@/features/movies/movieRepository";
 import {
   getRecommendations,
   toLegacyFormat,
 } from "@/features/recommendations/recommendationService";
-import { getRecommendationProfile } from "@/features/recommendations/recommendationProfileRepository";
+import { getRecommendationProfile, type RecommendationProfileRow } from "@/features/recommendations/recommendationProfileRepository";
 import { generateProfileAsync } from "@/features/recommendations/profileGenerator";
 import { after } from "next/server";
 import { logger } from "@/lib/logger";
 
-export async function getDashboardStatsService(username: string) {
+export interface DashboardServiceOptions {
+  preloadedMovies?: MovieRow[];
+  preloadedProfile?: RecommendationProfileRow | null;
+  includeRecommendations?: boolean;
+}
+
+export async function getDashboardStatsService(username: string, options: DashboardServiceOptions = {}) {
   const start = Date.now();
   logger.info({ module: "dashboardService", action: "FETCH_DASHBOARD", status: "STARTED", message: `Fetching dashboard for ${username}` });
-  
-  const movies = await getUserMovies(username);
+
+  const includeRecommendations = options.includeRecommendations !== false;
+  const [movies, profileRecord, recItems] = await Promise.all([
+    options.preloadedMovies ? Promise.resolve(options.preloadedMovies) : getUserMovies(username),
+    options.preloadedProfile !== undefined ? Promise.resolve(options.preloadedProfile) : getRecommendationProfile(username),
+    includeRecommendations ? getRecommendations(username, { limit: 12 }) : Promise.resolve([]),
+  ]);
 
   // ── Basic Stats (always computed from live data for accuracy) ──
   const total = movies.length;
@@ -34,7 +45,6 @@ export async function getDashboardStatsService(username: string) {
     .slice(0, 5);
 
   // ── Insights (reuse Recommendation Profile when available) ──
-  const profileRecord = await getRecommendationProfile(username);
   const insights: { title: string; value: string; description: string }[] = [];
   let favoriteGenres: { name: string; value: number }[] = [];
 
@@ -82,7 +92,11 @@ export async function getDashboardStatsService(username: string) {
   } else {
     // No profile yet — trigger background generation
     logger.info({ module: "dashboardService", action: "TRIGGER_PROFILE_GEN", status: "STARTED", message: "No profile found, triggering background generation" });
-    after(() => { generateProfileAsync(username).catch((err) => logger.error({ module: "dashboardService", action: "GENERATE_PROFILE", status: "FAILED", error: err })); });
+    try {
+      after(() => { generateProfileAsync(username).catch((err) => logger.error({ module: "dashboardService", action: "GENERATE_PROFILE", status: "FAILED", error: err })); });
+    } catch {
+      generateProfileAsync(username).catch((err) => logger.error({ module: "dashboardService", action: "GENERATE_PROFILE", status: "FAILED", error: err }));
+    }
 
     // Fallback genre computation from live data
     const genreCounts: Record<string, number> = {};
@@ -102,9 +116,8 @@ export async function getDashboardStatsService(username: string) {
   // Always add average rating as an insight
   insights.push({ title: "Average Rating", value: avgRating.toString(), description: "Your overall taste" });
 
-  // Get recommendation previews from persisted set / hybrid engine
-  const recItems = await getRecommendations(username, { limit: 12 });
-  const recommendationPreview = toLegacyFormat(recItems);
+  // Get recommendation previews from parallelized fetch
+  const recommendationPreview = includeRecommendations ? toLegacyFormat(recItems) : [];
 
   // Combine recommendations + up next for dominant hero spotlight (7-8 movies)
   const parseGenres = (raw: string | undefined): string[] => {

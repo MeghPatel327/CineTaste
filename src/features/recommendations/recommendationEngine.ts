@@ -1,5 +1,5 @@
-import { MovieRow, getUserMovies } from "@/features/movies/movieRepository";
-import { getRecommendationProfile, RecommendationProfileRow } from "./recommendationProfileRepository";
+import { type MovieRow, getUserMovies } from "@/features/movies/movieRepository";
+import { getRecommendationProfile, type RecommendationProfileRow } from "./recommendationProfileRepository";
 import { env } from "@/lib/env";
 import { getFilmIndustry } from "@/lib/utils";
 import { logger } from "@/lib/logger";

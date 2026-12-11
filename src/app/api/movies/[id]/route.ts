@@ -4,6 +4,10 @@ import { successResponse, handleApiError, errorResponse } from "@/lib/apiRespons
 import { getSession } from "@/lib/session";
 import { updateMovieService, deleteMovieService } from "@/features/movies/movieService";
 
+function getIdempotencyKey(req: NextRequest): string | undefined {
+  return req.headers.get("Idempotency-Key") || req.headers.get("idempotency-key") || undefined;
+}
+
 export const PATCH = withLogger(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const session = await getSession();
   if (!session) return errorResponse("Unauthorized", 401, "UNAUTHORIZED");
@@ -12,9 +16,10 @@ export const PATCH = withLogger(async (req: NextRequest, { params }: { params: P
     const { id } = await params;
     const movieId = parseInt(id, 10);
     const body = await req.json();
-    const updatedMovie = await updateMovieService(movieId, session.username, body);
-    return successResponse(updatedMovie, "Movie updated successfully");
-  } catch (error: any) {
+    const idempotencyKey = getIdempotencyKey(req);
+    const result = await updateMovieService(movieId, session.userId, session.username, body, idempotencyKey);
+    return successResponse(result.data, "Movie updated successfully");
+  } catch (error: unknown) {
     return handleApiError(error);
   }
 }, "movies-id");
@@ -26,9 +31,10 @@ export const DELETE = withLogger(async (req: NextRequest, { params }: { params: 
   try {
     const { id } = await params;
     const movieId = parseInt(id, 10);
-    await deleteMovieService(movieId, session.username);
-    return successResponse(null, "Movie deleted successfully");
-  } catch (error: any) {
+    const idempotencyKey = getIdempotencyKey(req);
+    const result = await deleteMovieService(movieId, session.userId, session.username, idempotencyKey);
+    return successResponse(result.data, "Movie deleted successfully");
+  } catch (error: unknown) {
     return handleApiError(error);
   }
 }, "movies-id");

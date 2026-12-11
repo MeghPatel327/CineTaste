@@ -1,5 +1,6 @@
-import { MovieRow, getUserMovies, updateMovie } from "./movieRepository";
+import { type MovieRow, getUserMovies, updateMovie } from "./movieRepository";
 import { ApiError } from "@/lib/ApiError";
+import { withIdempotency } from "@/lib/idempotency";
 
 /**
  * Get all pending movies ordered by watch_order_rank
@@ -29,88 +30,247 @@ export async function renumberQueue(username: string): Promise<void> {
 }
 
 /**
- * Move a movie up in the queue (swap with previous)
- * Returns the updated movie
+ * Core move movie up logic (without idempotency)
  */
-export async function moveMovieUp(movieId: number, username: string): Promise<{ moved: MovieRow; swapped: MovieRow }> {
+async function moveMovieUpCore(movieId: number, userId: number, username: string): Promise<{ moved: MovieRow; swapped: MovieRow }> {
   const movies = await getUserMovies(username);
   const movie = movies.find((m) => m.id === movieId);
-  
+
   if (!movie) {
     throw new ApiError(404, "NOT_FOUND", "Movie not found");
   }
-  
+
   if (movie.status !== "pending") {
     throw new ApiError(400, "INVALID_STATUS", "Only pending movies can be moved");
   }
-  
-  const pending = await getPendingQueue(username);
+
+  const pending = movies
+    .filter((m) => m.status === "pending")
+    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0));
   const currentIndex = pending.findIndex((m) => m.id === movieId);
-  
+
   if (currentIndex <= 0) {
     throw new ApiError(400, "ALREADY_FIRST", "Movie is already at the top of the queue");
   }
-  
+
   const previousMovie = pending[currentIndex - 1];
-  const currentRank = movie.watch_order_rank || 0;
-  const previousRank = previousMovie.watch_order_rank || 0;
-  
-  // Swap ranks in Baserow
-  await Promise.all([
-    updateMovie(previousMovie.id, { watch_order_rank: currentRank }),
-    updateMovie(movieId, { watch_order_rank: previousRank }),
-  ]);
-  
-  // Return updated objects built from known data — no extra fetch needed
+  const newMovedRank = currentIndex; // 1-based rank of previousIndex (currentIndex - 1 + 1)
+  const newSwappedRank = currentIndex + 1;
+
+  // Swap in-place and repair any duplicate/gapped ranks in the same pass
+  const reordered = [...pending];
+  reordered[currentIndex - 1] = movie;
+  reordered[currentIndex] = previousMovie;
+
+  await Promise.all(
+    reordered.map((m, idx) => {
+      const targetRank = idx + 1;
+      if (m.watch_order_rank !== targetRank) {
+        return updateMovie(m.id, { watch_order_rank: targetRank });
+      }
+      return Promise.resolve(m);
+    })
+  );
+
   return {
-    moved:   { ...movie,         watch_order_rank: previousRank },
-    swapped: { ...previousMovie, watch_order_rank: currentRank  },
+    moved: { ...movie, watch_order_rank: newMovedRank },
+    swapped: { ...previousMovie, watch_order_rank: newSwappedRank },
   };
 }
 
 /**
- * Move a movie down in the queue (swap with next)
- * Returns the updated movie
+ * Move a movie up in the queue with idempotency support
  */
-export async function moveMovieDown(movieId: number, username: string): Promise<{ moved: MovieRow; swapped: MovieRow }> {
+export async function moveMovieUp(
+  movieId: number,
+  userId: number,
+  username: string,
+  idempotencyKey?: string
+): Promise<{ data: { moved: MovieRow; swapped: MovieRow }; idempotent: boolean }> {
+  return withIdempotency(
+    userId,
+    "move_movie_up",
+    idempotencyKey,
+    { movieId },
+    () => moveMovieUpCore(movieId, userId, username)
+  );
+}
+
+/**
+ * Core move movie down logic (without idempotency)
+ */
+async function moveMovieDownCore(movieId: number, userId: number, username: string): Promise<{ moved: MovieRow; swapped: MovieRow }> {
   const movies = await getUserMovies(username);
   const movie = movies.find((m) => m.id === movieId);
-  
+
   if (!movie) {
     throw new ApiError(404, "NOT_FOUND", "Movie not found");
   }
-  
+
   if (movie.status !== "pending") {
     throw new ApiError(400, "INVALID_STATUS", "Only pending movies can be moved");
   }
-  
-  const pending = await getPendingQueue(username);
+
+  const pending = movies
+    .filter((m) => m.status === "pending")
+    .sort((a, b) => (a.watch_order_rank || 0) - (b.watch_order_rank || 0));
   const currentIndex = pending.findIndex((m) => m.id === movieId);
-  
+
   if (currentIndex >= pending.length - 1) {
     throw new ApiError(400, "ALREADY_LAST", "Movie is already at the bottom of the queue");
   }
-  
+
   const nextMovie = pending[currentIndex + 1];
-  const currentRank = movie.watch_order_rank || 0;
-  const nextRank = nextMovie.watch_order_rank || 0;
-  
-  // Swap ranks in Baserow
-  await Promise.all([
-    updateMovie(nextMovie.id, { watch_order_rank: currentRank }),
-    updateMovie(movieId, { watch_order_rank: nextRank }),
-  ]);
-  
-  // Return updated objects built from known data — no extra fetch needed
+  const newMovedRank = currentIndex + 2; // 1-based rank of currentIndex + 1
+  const newSwappedRank = currentIndex + 1;
+
+  const reordered = [...pending];
+  reordered[currentIndex] = nextMovie;
+  reordered[currentIndex + 1] = movie;
+
+  await Promise.all(
+    reordered.map((m, idx) => {
+      const targetRank = idx + 1;
+      if (m.watch_order_rank !== targetRank) {
+        return updateMovie(m.id, { watch_order_rank: targetRank });
+      }
+      return Promise.resolve(m);
+    })
+  );
+
   return {
-    moved:   { ...movie,     watch_order_rank: nextRank    },
-    swapped: { ...nextMovie, watch_order_rank: currentRank },
+    moved: { ...movie, watch_order_rank: newMovedRank },
+    swapped: { ...nextMovie, watch_order_rank: newSwappedRank },
   };
+}
+
+/**
+ * Move a movie down in the queue with idempotency support
+ */
+export async function moveMovieDown(
+  movieId: number,
+  userId: number,
+  username: string,
+  idempotencyKey?: string
+): Promise<{ data: { moved: MovieRow; swapped: MovieRow }; idempotent: boolean }> {
+  return withIdempotency(
+    userId,
+    "move_movie_down",
+    idempotencyKey,
+    { movieId },
+    () => moveMovieDownCore(movieId, userId, username)
+  );
 }
 
 /**
  * Get the next watch order rank (max + 1) or 1 if queue is empty
  */
+/**
+ * Move a pending movie to an explicit 1-based queue position, keeping 1..N integrity.
+ */
+async function moveQueueItemToPositionCore(
+  movieId: number,
+  targetPosition: number,
+  username: string
+): Promise<{ moved: MovieRow; queue: MovieRow[] }> {
+  const pending = await getPendingQueue(username);
+  const currentIndex = pending.findIndex((m) => m.id === movieId);
+  if (currentIndex === -1) {
+    throw new ApiError(404, "NOT_FOUND", "Pending movie not found in queue");
+  }
+
+  const clampedIdx = Math.max(0, Math.min(pending.length - 1, Math.floor(targetPosition) - 1));
+  const reordered = [...pending];
+  const [item] = reordered.splice(currentIndex, 1);
+  reordered.splice(clampedIdx, 0, item);
+
+  const updatedQueue = await Promise.all(
+    reordered.map(async (m, idx) => {
+      const targetRank = idx + 1;
+      if (m.watch_order_rank !== targetRank) {
+        await updateMovie(m.id, { watch_order_rank: targetRank });
+      }
+      return { ...m, watch_order_rank: targetRank };
+    })
+  );
+
+  return {
+    moved: updatedQueue[clampedIdx],
+    queue: updatedQueue,
+  };
+}
+
+export async function moveQueueItemToPosition(
+  movieId: number,
+  targetPosition: number,
+  userId: number,
+  username: string,
+  idempotencyKey?: string
+): Promise<{ data: { moved: MovieRow; queue: MovieRow[] }; idempotent: boolean }> {
+  return withIdempotency(
+    userId,
+    "move_queue_position",
+    idempotencyKey,
+    { movieId, targetPosition },
+    () => moveQueueItemToPositionCore(movieId, targetPosition, username)
+  );
+}
+
+/**
+ * Reorder the pending queue according to an explicit ordered list of movie IDs.
+ * Any pending movies not listed are appended at the end in their existing relative order.
+ */
+async function reorderQueueCore(
+  orderedMovieIds: number[],
+  username: string
+): Promise<MovieRow[]> {
+  const pending = await getPendingQueue(username);
+  const byId = new Map(pending.map((m) => [m.id, m]));
+  const seen = new Set<number>();
+  const reordered: MovieRow[] = [];
+
+  for (const id of orderedMovieIds) {
+    const item = byId.get(id);
+    if (!item) {
+      throw new ApiError(400, "INVALID_QUEUE_ITEM", `Movie ${id} is not in your pending queue`);
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      reordered.push(item);
+    }
+  }
+  for (const item of pending) {
+    if (!seen.has(item.id)) {
+      reordered.push(item);
+    }
+  }
+
+  return Promise.all(
+    reordered.map(async (m, idx) => {
+      const targetRank = idx + 1;
+      if (m.watch_order_rank !== targetRank) {
+        await updateMovie(m.id, { watch_order_rank: targetRank });
+      }
+      return { ...m, watch_order_rank: targetRank };
+    })
+  );
+}
+
+export async function reorderQueue(
+  orderedMovieIds: number[],
+  userId: number,
+  username: string,
+  idempotencyKey?: string
+): Promise<{ data: MovieRow[]; idempotent: boolean }> {
+  return withIdempotency(
+    userId,
+    "reorder_queue",
+    idempotencyKey,
+    { orderedMovieIds },
+    () => reorderQueueCore(orderedMovieIds, username)
+  );
+}
+
 export async function getNextWatchOrderRank(username: string): Promise<number> {
   const pending = await getPendingQueue(username);
   if (pending.length === 0) return 1;
@@ -147,7 +307,7 @@ export async function handleStatusChange(
 
     // Clear the rank on the removed movie (status already updated in DB)
     if (removedRank) {
-      await updateMovie(movieId, { watch_order_rank: null as any });
+      await updateMovie(movieId, { watch_order_rank: null });
     }
 
     // Shift every pending movie ranked above the removed one down by 1
@@ -181,7 +341,7 @@ export async function migrateQueueData(username: string): Promise<{ fixed: numbe
   // First pass: set non-pending movies to NULL
   for (const movie of movies) {
     if (movie.status !== "pending" && movie.watch_order_rank) {
-      await updateMovie(movie.id, { watch_order_rank: null as any });
+      await updateMovie(movie.id, { watch_order_rank: null });
       fixed++;
     }
   }

@@ -1,4 +1,4 @@
-import { baserowCreate, baserowGetAll, baserowUpdate } from "@/lib/baserow";
+import { baserowCreate, baserowGetAll, baserowUpdate, type FieldSchema } from "@/lib/baserow";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
@@ -33,6 +33,11 @@ export interface RecommendationItem {
   is_anime?: boolean;
 }
 
+const recSetSchema: FieldSchema = {
+  id: "number",
+  item_count: "number",
+};
+
 const TABLE_ID = () => env.BASEROW_RECOMMENDATION_SETS_TABLE_ID;
 
 /**
@@ -46,7 +51,7 @@ export async function getActiveRecommendationSet(
 
   const results = await baserowGetAll<RecommendationSetRow>(TABLE_ID(), {
     search: username,
-  });
+  }, recSetSchema);
 
   // Find the active one for this user
   const active = results
@@ -72,7 +77,7 @@ export async function createRecommendationSet(
     logger.warn({ module: "recommendationSetRepository", action: "CREATE_SKIPPED", message: "BASEROW_RECOMMENDATION_SETS_TABLE_ID not configured, skipping persist" });
     return { id: 0, ...data };
   }
-  return baserowCreate<RecommendationSetRow>(tid, data);
+  return baserowCreate<RecommendationSetRow>(tid, data, recSetSchema);
 }
 
 /**
@@ -87,7 +92,7 @@ export async function updateRecommendationSet(
     logger.warn({ module: "recommendationSetRepository", action: "UPDATE_SKIPPED", message: "BASEROW_RECOMMENDATION_SETS_TABLE_ID not configured, skipping update" });
     return { id, username: "", recommendations: "", status: "active", taste_hash: "", created_at: "", expires_at: "", generation_model: "", item_count: 0, ...data } as RecommendationSetRow;
   }
-  return baserowUpdate<RecommendationSetRow>(tid, id, data);
+  return baserowUpdate<RecommendationSetRow>(tid, id, data, recSetSchema);
 }
 
 /**
@@ -98,7 +103,7 @@ export async function markUserSetsStale(username: string): Promise<void> {
 
   const results = await baserowGetAll<RecommendationSetRow>(TABLE_ID(), {
     search: username,
-  });
+  }, recSetSchema);
 
   const activeSets = results.filter(
     (r) => r.username === username && r.status === "active",

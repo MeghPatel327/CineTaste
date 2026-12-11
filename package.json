@@ -7,8 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test tests/tasteDna.test.mjs tests/libraryExclusion.test.mjs tests/chatFormatter.test.mjs",
-    "setup-db": "node scripts/setup-baserow.mjs"
+    "test": "node --import ./tests/ts-alias-loader.mjs --test tests/tasteDna.test.mjs tests/libraryExclusion.test.mjs tests/chatFormatter.test.mjs tests/idempotency.test.mjs tests/numericNormalization.test.mjs tests/backendRegression.test.mjs tests/aiAgent.test.mjs tests/chatReliability.test.mjs tests/completeReadRegression.test.mjs",
+    "setup-db": "node scripts/setup-baserow.mjs",
+        "setup-idempotency": "node scripts/setup-idempotency.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

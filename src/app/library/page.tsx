@@ -12,9 +12,11 @@ import { LibraryCardSkeleton } from "@/components/ui/Skeleton";
 import { AppShell } from "@/components/AppShell";
 import Link from "next/link";
 import { Plus, Search } from "lucide-react";
+import { isAnime } from "@/features/movies/animeClassifier";
 import { MovieDetailsModal } from "@/components/MovieDetailsModal";
 import { useAppStore } from "@/lib/appStore";
 import { useScreenContext } from "@/lib/screenContext";
+import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 // Persist filter/scroll state across navigations
 const SESSION_KEY = "ct-library-state";
@@ -57,6 +59,9 @@ export default function MovieLibraryPage() {
   const [selectedItem, setSelectedItem] = useState<{ id: number; type: "movie" | "series" } | null>(null);
   const scrollRestored = useRef(false);
 
+  // Centralized idempotent mutation lifecycle
+  const mutation = useIdempotentMutation();
+
   // Load from cache immediately, then refresh in background
   useEffect(() => {
     if (state.library) {
@@ -70,6 +75,19 @@ export default function MovieLibraryPage() {
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live UI sync when the AI chatbot mutates library/queue
+  useEffect(() => {
+    const onAgentMutated = (e: Event) => {
+      const detail = (e as CustomEvent).detail as { invalidate?: string[] } | undefined;
+      const targets = detail?.invalidate || [];
+      if (targets.includes("library") || targets.includes("queue")) {
+        getLibrary(true).then(data => setMovies(data)).catch(() => {});
+      }
+    };
+    window.addEventListener("cinetaste:agent-mutated", onAgentMutated);
+    return () => window.removeEventListener("cinetaste:agent-mutated", onAgentMutated);
+  }, [getLibrary]);
 
   // Restore scroll after render
   useEffect(() => {
@@ -101,17 +119,37 @@ export default function MovieLibraryPage() {
 
   const handleStatusUpdate = async (e: React.MouseEvent, id: number, newStatus: string) => {
     e.stopPropagation();
+    const payload = { status: newStatus };
     // Optimistic update
-    dispatch({ type: "UPDATE_LIBRARY_ITEM", payload: { id, updates: { status: newStatus } } });
+    dispatch({ type: "UPDATE_LIBRARY_ITEM", payload: { id, updates: payload } });
     setMovies(prev => prev.map(m => m.id === id ? { ...m, status: newStatus as any } : m));
     try {
-      const res = await fetch(`/api/movies/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) toast.success("Status updated");
-      else { toast.error("Error updating status"); refresh(); }
+      const outcome = await mutation.run("update_movie", id, payload, (key) =>
+        fetch(`/api/movies/${id}`, withIdempotencyKey({
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
+        refresh();
+      } else if (res.ok) {
+        toast.success("Status updated");
+      } else {
+        toast.error("Error updating status");
+        refresh();
+      }
     } catch { toast.error("Error updating status"); refresh(); }
   };
 
@@ -122,9 +160,30 @@ export default function MovieLibraryPage() {
     dispatch({ type: "REMOVE_LIBRARY_ITEM", payload: id });
     setMovies(prev => prev.filter(m => m.id !== id));
     try {
-      const res = await fetch(`/api/movies/${id}`, { method: "DELETE" });
-      if (res.ok) toast.success("Movie deleted");
-      else { toast.error("Error deleting movie"); refresh(); }
+      const outcome = await mutation.run("delete_movie", id, { id }, (key) =>
+        fetch(`/api/movies/${id}`, withIdempotencyKey({
+          method: "DELETE",
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
+        refresh();
+      } else if (res.ok) {
+        toast.success("Movie deleted");
+      } else {
+        toast.error("Error deleting movie");
+        refresh();
+      }
     } catch { toast.error("Error deleting movie"); refresh(); }
   };
 
@@ -148,10 +207,19 @@ export default function MovieLibraryPage() {
       return m;
     }));
     try {
-      await Promise.all([
-        fetch(`/api/movies/${curr.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ watch_order_rank: swapRank }) }),
-        fetch(`/api/movies/${swap.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ watch_order_rank: currRank }) }),
-      ]);
+      const outcome = await mutation.run(`move_movie_${direction}`, id, { id, direction }, (key) =>
+        fetch(`/api/queue/${id}`, withIdempotencyKey({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ direction }),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
+      if (!res.ok) {
+        toast.error("Error updating watch order");
+        refresh();
+      }
     } catch { toast.error("Error updating watch order"); refresh(); }
   };
 
@@ -353,29 +421,58 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
           let best: Bucket | null = null;
           for (const bk of buckets.values()) { if (!best || bk.score > best.score) best = bk; }
           if (!best || best.n === 0) return;
-          setAmbientRgb(`${Math.round(best.r / best.n)},${Math.round(best.g / best.n)},${Math.round(best.b / best.n)}`);
-        } catch { /* CORS failed — no ambient */ }
+          const rgb = `${Math.round(best.r / best.n)}, ${Math.round(best.g / best.n)}, ${Math.round(best.b / best.n)}`;
+          setAmbientRgb(rgb);
+        } catch {}
       };
-    }, 400);
+    }, 100);
     return () => clearTimeout(t);
   }, [movie.poster_url]);
 
-  const cardStyle = ambientRgb
+  useEffect(() => {
+    if (!movie.poster_url) return;
+    const t = setTimeout(() => {
+      if (imgPhase === "loading") setImgPhase("revealed");
+    }, 180);
+    return () => clearTimeout(t);
+  }, [movie.poster_url, imgPhase]);
+
+  const statusConfig = {
+    completed: { label: "Completed", className: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" },
+    watching: { label: "Watching", className: "bg-blue-500/20 text-blue-400 border-blue-500/30" },
+    on_hold: { label: "On Hold", className: "bg-amber-500/20 text-amber-400 border-amber-500/30" },
+    pending: { label: "Pending", className: "bg-violet-500/20 text-violet-400 border-violet-500/30" },
+    dropped: { label: "Dropped", className: "bg-rose-500/20 text-rose-400 border-rose-500/30" },
+  } as const;
+
+  const statusInfo = statusConfig[movie.status as keyof typeof statusConfig] ?? statusConfig.pending;
+
+  let parsedGenres: string[] = [];
+  if (movie.genres) {
+    try {
+      const g = JSON.parse(movie.genres);
+      parsedGenres = Array.isArray(g) ? g : String(movie.genres).split(",").map((s) => s.trim());
+    } catch {
+      parsedGenres = String(movie.genres).split(",").map((s) => s.trim());
+    }
+  }
+  const animeMatch = isAnime({
+    title: movie.movie_name,
+    genres: parsedGenres,
+    original_language: movie.language,
+  });
+  const mediaBadge = animeMatch
+    ? { label: "ANIME", className: "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30" }
+    : movie.type === "series"
+      ? { label: "SERIES", className: "bg-purple-500/20 text-purple-400 border border-purple-500/30" }
+      : { label: "MOVIE", className: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" };
+
+  const numericRating = Number(movie.rating);
+  const hasRating = Number.isFinite(numericRating) && numericRating > 0;
+
+  const cardStyle: React.CSSProperties = ambientRgb
     ? ({ "--ct-ambient-rgb": ambientRgb } as React.CSSProperties)
-    : undefined;
-
-  const statusConfig: Record<string, { label: string; className: string }> = {
-    completed: { label: "Completed", className: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30" },
-    watching: { label: "Watching", className: "bg-cyan-500/15 text-cyan-400 border-cyan-500/30" },
-    on_hold: { label: "On Hold", className: "bg-purple-500/15 text-purple-400 border-purple-500/30" },
-    pending: { label: "Pending", className: "bg-amber-500/15 text-amber-400 border-amber-500/30" },
-    dropped: { label: "Dropped", className: "bg-rose-500/15 text-rose-400 border-rose-500/30" },
-  };
-
-  const statusInfo = statusConfig[movie.status] || {
-    label: movie.status === "on_hold" ? "On Hold" : movie.status,
-    className: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
-  };
+    : {};
 
   return (
     <div
@@ -386,29 +483,53 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
     >
       {/* Poster */}
       <div className="relative aspect-[2/3] overflow-hidden bg-[#0D1013]">
-        <div className={imgPhase === "loading" ? "absolute inset-0 ct-shimmer" : "absolute inset-0 opacity-0 pointer-events-none transition-opacity duration-300"} />
+        <div
+          className={
+            imgPhase === "loading"
+              ? "absolute inset-0 ct-shimmer"
+              : "absolute inset-0 opacity-0 pointer-events-none transition-opacity duration-300"
+          }
+        />
         {movie.poster_url ? (
           <>
             <img
-              src={movie.poster_url} alt={movie.movie_name} loading="lazy" decoding="async"
-              className={`ct-poster-img absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${imgPhase === "loading" ? "opacity-0" : "opacity-100"}`}
-              onLoad={() => { setImgPhase("revealed"); setTimeout(() => setImgPhase("loaded"), 80); }}
+              src={movie.poster_url}
+              alt={movie.movie_name}
+              loading="lazy"
+              decoding="async"
+              className={`ct-poster-img absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+                imgPhase === "loading" ? "opacity-0" : "opacity-100"
+              }`}
+              onLoad={() => {
+                setImgPhase("revealed");
+                setTimeout(() => setImgPhase("loaded"), 80);
+              }}
               onError={() => setImgPhase("loaded")}
             />
-            <div className={`absolute inset-0 pointer-events-none backdrop-blur-sm bg-black/10 transition-opacity duration-300 ${imgPhase === "loaded" ? "opacity-0" : "opacity-100"}`} />
+            <div
+              className={`absolute inset-0 pointer-events-none backdrop-blur-sm bg-black/10 transition-opacity duration-300 ${
+                imgPhase === "loaded" ? "opacity-0" : "opacity-100"
+              }`}
+            />
           </>
         ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-[#A1AAA6]">No Poster</div>
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-[#A1AAA6]">
+            No Poster
+          </div>
         )}
       </div>
-      {/* Info */}
+
+      {/* Dark Info Panel */}
       <div className="p-3.5 space-y-2">
-        <h3 className="font-heading font-bold text-sm text-[#F5F7F6] truncate group-hover:text-emerald-300 transition-colors" title={movie.movie_name}>
+        <h3
+          className="font-heading font-bold text-sm text-[#F5F7F6] truncate group-hover:text-emerald-300 transition-colors"
+          title={movie.movie_name}
+        >
           {movie.movie_name}
         </h3>
         <div className="flex gap-2 items-center flex-wrap">
-          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${movie.type === "series" ? "bg-purple-500/20 text-purple-400 border border-purple-500/30" : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"}`}>
-            {movie.type === "series" ? "Series" : "Movie"}
+          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${mediaBadge.className}`}>
+            {mediaBadge.label}
           </span>
           {movie.release_year ? (
             <span className="text-[11px] text-[#A1AAA6]">{movie.release_year}</span>
@@ -418,9 +539,9 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
           <span className={`capitalize text-[11px] font-semibold px-2 py-0.5 rounded-full border ${statusInfo.className}`}>
             {statusInfo.label}
           </span>
-          {movie.rating > 0 ? (
+          {hasRating ? (
             <span className="flex items-center gap-1 text-amber-400 font-semibold text-xs">
-              ★ {movie.rating}
+              ★ {numericRating.toFixed(1)}
             </span>
           ) : (
             <span className="text-[#A1AAA6]/60 text-[11px]">Unrated</span>

@@ -50,11 +50,15 @@ type Action =
   | { type: "SET_USER"; payload: AppUser | null }
   | { type: "SET_USER_FETCHED" }
   | { type: "SET_LIBRARY"; payload: any[] }
+  | { type: "INVALIDATE_LIBRARY" }
   | { type: "UPDATE_LIBRARY_ITEM"; payload: { id: number; updates: any } }
   | { type: "REMOVE_LIBRARY_ITEM"; payload: number }
   | { type: "SET_DISCOVER"; payload: any }
+  | { type: "INVALIDATE_DISCOVER" }
   | { type: "SET_DASHBOARD"; payload: any }
+  | { type: "INVALIDATE_DASHBOARD" }
   | { type: "SET_PROFILE"; payload: any }
+  | { type: "INVALIDATE_PROFILE" }
   | { type: "SET_PIRATE_SITES"; payload: any[] }
   | { type: "SET_TMDB_DETAIL"; key: string; payload: any }
   | { type: "SET_TMDB_SEARCH"; key: string; payload: any[] }
@@ -83,6 +87,8 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, userFetched: true };
     case "SET_LIBRARY":
       return { ...state, library: { data: action.payload, fetchedAt: Date.now() } };
+    case "INVALIDATE_LIBRARY":
+      return { ...state, library: null };
     case "UPDATE_LIBRARY_ITEM":
       if (!state.library) return state;
       return {
@@ -105,10 +111,16 @@ function reducer(state: AppState, action: Action): AppState {
       };
     case "SET_DISCOVER":
       return { ...state, discoverData: { data: action.payload, fetchedAt: Date.now() } };
+    case "INVALIDATE_DISCOVER":
+      return { ...state, discoverData: null };
     case "SET_DASHBOARD":
       return { ...state, dashboardData: { data: action.payload, fetchedAt: Date.now() } };
+    case "INVALIDATE_DASHBOARD":
+      return { ...state, dashboardData: null };
     case "SET_PROFILE":
       return { ...state, profile: { data: action.payload, fetchedAt: Date.now() } };
+    case "INVALIDATE_PROFILE":
+      return { ...state, profile: null };
     case "SET_PIRATE_SITES":
       return { ...state, pirateSites: { data: action.payload, fetchedAt: Date.now() } };
     case "SET_TMDB_DETAIL":
@@ -135,6 +147,8 @@ interface AppStoreContextValue {
   invalidateLibrary: () => void;
   invalidateDashboard: () => void;
   invalidateDiscover: () => void;
+  invalidateProfile: () => void;
+  syncAgentMutations: (invalidate: string[], toolExecutions?: Array<{ toolName: string; status: string; entityId?: number; updatedMovie?: any }>) => void;
 }
 
 const AppStoreContext = createContext<AppStoreContextValue | null>(null);
@@ -273,20 +287,54 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [state.pirateSites]);
 
   const invalidateLibrary = useCallback(() => {
-    dispatch({ type: "SET_LIBRARY", payload: state.library?.data ?? [] });
-    if (state.library) {
-      dispatch({ type: "SET_LIBRARY", payload: [] });
-    }
-  }, [state.library]);
+    dispatch({ type: "INVALIDATE_LIBRARY" });
+  }, []);
 
   const invalidateDashboard = useCallback(() => {
-    // Invalidate dashboard cache
-    dispatch({ type: "SET_DASHBOARD", payload: null });
+    dispatch({ type: "INVALIDATE_DASHBOARD" });
   }, []);
 
   const invalidateDiscover = useCallback(() => {
-    dispatch({ type: "SET_DISCOVER", payload: null });
+    dispatch({ type: "INVALIDATE_DISCOVER" });
   }, []);
+
+  const invalidateProfile = useCallback(() => {
+    dispatch({ type: "INVALIDATE_PROFILE" });
+  }, []);
+
+  const syncAgentMutations = useCallback(
+    (
+      invalidate: string[] = [],
+      toolExecutions: Array<{ toolName: string; status: string; entityId?: number; updatedMovie?: any }> = []
+    ) => {
+      for (const exec of toolExecutions) {
+        if (exec.status !== "executed" && exec.status !== "replayed") continue;
+        if (exec.toolName === "remove_from_library" && exec.entityId) {
+          dispatch({ type: "REMOVE_LIBRARY_ITEM", payload: exec.entityId });
+        } else if (exec.updatedMovie && exec.updatedMovie.id) {
+          dispatch({
+            type: "UPDATE_LIBRARY_ITEM",
+            payload: { id: exec.updatedMovie.id, updates: exec.updatedMovie },
+          });
+        }
+      }
+
+      const targets = new Set(invalidate);
+      if (targets.has("library") || targets.has("queue")) invalidateLibrary();
+      if (targets.has("dashboard")) invalidateDashboard();
+      if (targets.has("discover")) invalidateDiscover();
+      if (targets.has("profile")) invalidateProfile();
+
+      if (typeof window !== "undefined" && (targets.size > 0 || toolExecutions.length > 0)) {
+        window.dispatchEvent(
+          new CustomEvent("cinetaste:agent-mutated", {
+            detail: { invalidate: Array.from(targets), toolExecutions },
+          })
+        );
+      }
+    },
+    [invalidateLibrary, invalidateDashboard, invalidateDiscover, invalidateProfile]
+  );
 
   return (
     <AppStoreContext.Provider
@@ -300,6 +348,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         invalidateLibrary,
         invalidateDashboard,
         invalidateDiscover,
+        invalidateProfile,
+        syncAgentMutations,
       }}
     >
       {children}

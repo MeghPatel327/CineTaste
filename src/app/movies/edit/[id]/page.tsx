@@ -8,16 +8,20 @@ import { Input } from "@/components/ui/Input";
 import { AppShell } from "@/components/AppShell";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { ErrorState } from "@/components/ui/ErrorState";
+import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 export default function EditMoviePage() {
   const router = useRouter();
   const params = useParams();
   const id = params.id as string;
-  
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [movie, setMovie] = useState<any>(null);
+
+  // Centralized idempotent mutation lifecycle
+  const mutation = useIdempotentMutation();
 
   // Form State
   const [status, setStatus] = useState<"completed" | "pending" | "dropped" | "watching" | "on_hold">("pending");
@@ -71,18 +75,33 @@ export default function EditMoviePage() {
         watch_link: status === "pending" ? (watchLink || null) : null,
       };
 
-      const res = await fetch(`/api/movies/${movie.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
+      const outcome = await mutation.run("update_movie", movie.id, payload, (key) =>
+        fetch(`/api/movies/${movie.id}`, withIdempotencyKey({
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }, key))
+      );
+      if (outcome.blocked || !outcome.response) return;
+      const res = outcome.response;
 
-      const data = await res.json();
-      if (res.ok) {
-        toast.success("Movie updated");
-        router.back();
+      if (isIdempotencyError(res)) {
+        const code = await getIdempotencyErrorCode(res);
+        if (code === "IN_PROGRESS") {
+          toast.info("Request already in progress, please wait...");
+        } else if (code === "CONFLICT") {
+          toast.error("Invalid request - please try again");
+        } else {
+          toast.error("Duplicate request detected");
+        }
       } else {
-        toast.error(data.message || "Failed to update movie");
+        const data = await res.json();
+        if (res.ok) {
+          toast.success("Movie updated");
+          router.back();
+        } else {
+          toast.error(data.message || "Failed to update movie");
+        }
       }
     } catch (err) {
       toast.error("Error updating movie");
@@ -95,7 +114,7 @@ export default function EditMoviePage() {
     <AppShell>
       <div className="p-4 md:p-8 max-w-4xl mx-auto">
         <h1 className="text-3xl font-bold mb-6">Edit</h1>
-        
+
         {loading ? (
           <LoadingState message="Loading..." />
         ) : error || !movie ? (
@@ -109,14 +128,14 @@ export default function EditMoviePage() {
                 <div className="w-full h-96 bg-secondary flex items-center justify-center rounded-lg shadow-lg">No Image</div>
               )}
             </div>
-            
+
             <div className="flex-1">
               <h2 className="text-2xl font-bold mb-2">{movie.movie_name}</h2>
               <div className="flex gap-2 mb-4 flex-wrap">
                 {movie.genres && (
                   <span className="text-muted-foreground italic text-sm">{
-                    Array.isArray(movie.genres) 
-                      ? movie.genres.join(", ") 
+                    Array.isArray(movie.genres)
+                      ? movie.genres.join(", ")
                       : (movie.genres.startsWith("[") ? JSON.parse(movie.genres).join(", ") : movie.genres)
                   }</span>
                 )}
@@ -127,9 +146,9 @@ export default function EditMoviePage() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="text-sm font-medium mb-1 block">Status</label>
-                    <select 
+                    <select
                       className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      value={status} 
+                      value={status}
                       onChange={e => setStatus(e.target.value as any)}
                     >
                       <option value="pending">Pending</option>

@@ -1,4 +1,4 @@
-import { MovieRow, getUserMovies } from "@/features/movies/movieRepository";
+import { type MovieRow, getUserMovies } from "@/features/movies/movieRepository";
 import { getRecommendationProfile, saveRecommendationProfile } from "./recommendationProfileRepository";
 import { invalidateRecommendations } from "./recommendationService";
 import { env } from "@/lib/env";
