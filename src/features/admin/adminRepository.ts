@@ -1,13 +1,7 @@
-import { baserowGetAll, baserowCreate, baserowUpdate, baserowDelete, type FieldSchema } from "@/lib/baserow";
+import { baserowGetAll, baserowCreate, baserowUpdate, baserowDelete, baserowMoveRow, type FieldSchema } from "@/lib/baserow";
 import { env } from "@/lib/env";
-import { UserRow, userRowSchema } from "@/features/auth/userRepository";
-
-export interface PirateSiteRow {
-  id: number;
-  name: string;
-  search_url: string;
-  enabled: boolean;
-}
+import { type UserRow, userRowSchema } from "@/features/auth/userRepository";
+import type { WatchSite } from "@/lib/watchLinks";
 
 const pirateSiteRowSchema: FieldSchema = {
   id: "number",
@@ -25,17 +19,24 @@ export async function updateUserAdmin(id: number, data: Partial<UserRow>): Promi
 }
 
 // Pirate Site Operations
-export async function getPirateSites(): Promise<PirateSiteRow[]> {
-  const results = await baserowGetAll<PirateSiteRow>(env.BASEROW_PIRATES_TABLE_ID, {}, pirateSiteRowSchema);
-  return results;
+export async function getPirateSites(): Promise<WatchSite[]> {
+  // With no field sort, Baserow returns rows in their persisted native order.
+  const rows = await baserowGetAll<WatchSite>(env.BASEROW_PIRATES_TABLE_ID, {}, pirateSiteRowSchema);
+  return rows.map(({ id, name, search_url, enabled }) => ({ id, name, search_url, enabled }));
 }
 
-export async function addPirateSite(data: Omit<PirateSiteRow, "id">): Promise<PirateSiteRow> {
-  return baserowCreate<PirateSiteRow>(env.BASEROW_PIRATES_TABLE_ID, data, pirateSiteRowSchema);
+export async function addPirateSite(data: Omit<WatchSite, "id">): Promise<WatchSite> {
+  const { id, name, search_url, enabled } = await baserowCreate<WatchSite>(env.BASEROW_PIRATES_TABLE_ID, data, pirateSiteRowSchema);
+  return { id, name, search_url, enabled };
 }
 
-export async function updatePirateSite(id: number, data: Partial<PirateSiteRow>): Promise<PirateSiteRow> {
-  return baserowUpdate<PirateSiteRow>(env.BASEROW_PIRATES_TABLE_ID, id, data, pirateSiteRowSchema);
+export async function updatePirateSite(id: number, data: Partial<Omit<WatchSite, "id">>): Promise<WatchSite> {
+  const { name, search_url, enabled } = await baserowUpdate<WatchSite>(env.BASEROW_PIRATES_TABLE_ID, id, data, pirateSiteRowSchema);
+  return { id, name, search_url, enabled };
+}
+
+export async function movePirateSite(id: number, beforeId?: number): Promise<void> {
+  return baserowMoveRow(env.BASEROW_PIRATES_TABLE_ID, id, beforeId);
 }
 
 export async function deletePirateSite(id: number): Promise<void> {

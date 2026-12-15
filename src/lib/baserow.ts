@@ -291,6 +291,16 @@ export async function baserowDeleteBatch(tableId: string, ids: number[]): Promis
   if (!response.ok) throw new BaserowError(response.status, null, "Baserow batch deletion failed.");
 }
 
+export async function baserowMoveRow(tableId: string, rowId: number, beforeId?: number): Promise<void> {
+  const url = new URL(`${env.BASEROW_API_URL}/api/database/rows/table/${tableId}/${rowId}/move/`);
+  if (beforeId !== undefined) url.searchParams.set("before_id", String(beforeId));
+  const response = await fetchWithRetry(url.toString(), { method: "PATCH", headers: defaultHeaders });
+  if (!response.ok) {
+    const { errorCode } = parseBaserowErrorPayload(await response.text().catch(() => ""));
+    throw new BaserowError(response.status, errorCode, "Baserow could not move the row.");
+  }
+}
+
 export async function baserowDelete(tableId: string, rowId: number): Promise<void> {
   const url = new URL(`${env.BASEROW_API_URL}/api/database/rows/table/${tableId}/${rowId}/`);
 

@@ -1,15 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { toast } from "sonner";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { TableRowSkeleton, Skeleton } from "@/components/ui/Skeleton";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
-import { Users, Shield, Link as LinkIcon, Trash, KeyRound } from "lucide-react";
+import { Users, Shield, KeyRound } from "lucide-react";
 import { GeminiHealthCard } from "@/features/admin/components/GeminiHealthCard";
+import { PirateSitesPanel } from "@/features/admin/components/PirateSitesPanel";
+import type { UserRow } from "@/features/auth/userRepository";
 import { useIdempotentMutation, withIdempotencyKey, isIdempotencyError, getIdempotencyErrorCode } from "@/lib/idempotencyClient";
 
 const staggerStyle = (index: number, step = 45) => ({
@@ -17,13 +18,10 @@ const staggerStyle = (index: number, step = 45) => ({
 } as CSSProperties);
 
 export default function AdminPage() {
-  const [users, setUsers] = useState<any[]>([]);
-  const [sites, setSites] = useState<any[]>([]);
+  const [users, setUsers] = useState<Omit<UserRow, "password_hash">[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
-  const [newSiteName, setNewSiteName] = useState("");
-  const [newSiteUrl, setNewSiteUrl] = useState("");
   // Reset password state: key = user id, value = input string
   const [resetPasswords, setResetPasswords] = useState<Record<number, string>>({});
   const [resettingId, setResettingId] = useState<number | null>(null);
@@ -31,37 +29,24 @@ export default function AdminPage() {
   // Centralized idempotent mutation lifecycle
   const mutation = useIdempotentMutation();
 
-  const fetchAdminData = async () => {
-    setLoading(true);
-    setError(false);
-    try {
-      const [usersRes, sitesRes] = await Promise.all([
-        fetch("/api/admin/users"),
-        fetch("/api/admin/pirate-sites")
-      ]);
-
-      if (usersRes.ok) {
-        setUsers((await usersRes.json()).data);
-      } else {
-        throw new Error("Failed to load users");
-      }
-
-      if (sitesRes.ok) {
-        setSites((await sitesRes.json()).data);
-      } else {
-        throw new Error("Failed to load pirate sites");
-      }
-    } catch {
+  const fetchAdminData = useCallback(() => fetch("/api/admin/users")
+    .then((response) => {
+      if (!response.ok) throw new Error("Failed to load users");
+      return response.json();
+    })
+    .then(({ data }) => {
+      setUsers(data);
+      setError(false);
+    })
+    .catch(() => {
       setError(true);
       toast.error("Error loading admin data");
-    } finally {
-      setLoading(false);
-    }
-  };
+    })
+    .finally(() => setLoading(false)), []);
 
   useEffect(() => {
-    fetchAdminData();
-  }, []);
+    void fetchAdminData();
+  }, [fetchAdminData]);
 
   const updateUserRole = async (id: number, currentRole: string) => {
     const newRole = currentRole === "admin" ? "user" : "admin";
@@ -155,91 +140,6 @@ export default function AdminPage() {
     finally { setResettingId(null); }
   };
 
-  const addSite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSiteName || !newSiteUrl) return;
-
-    const payload = { name: newSiteName, search_url: newSiteUrl, enabled: true };
-    const outcome = await mutation.run("add_site", newSiteName, payload, (key) =>
-      fetch("/api/admin/pirate-sites", withIdempotencyKey({
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }, key))
-    );
-    if (outcome.blocked || !outcome.response) return;
-    const res = outcome.response;
-
-    if (isIdempotencyError(res)) {
-      const code = await getIdempotencyErrorCode(res);
-      if (code === "IN_PROGRESS") {
-        toast.info("Request already in progress, please wait...");
-      } else if (code === "CONFLICT") {
-        toast.error("Invalid request - please try again");
-      } else {
-        toast.error("Duplicate request detected");
-      }
-    } else if (res.ok) {
-      toast.success("Site added");
-      setNewSiteName("");
-      setNewSiteUrl("");
-      fetchAdminData();
-    } else {
-      toast.error("Failed to add site");
-    }
-  };
-
-  const deleteSite = async (id: number) => {
-    if (!confirm("Delete site?")) return;
-    const outcome = await mutation.run("delete_site", id, { id }, (key) =>
-      fetch(`/api/admin/pirate-sites/${id}`, withIdempotencyKey({
-        method: "DELETE",
-      }, key))
-    );
-    if (outcome.blocked || !outcome.response) return;
-    const res = outcome.response;
-
-    if (isIdempotencyError(res)) {
-      const code = await getIdempotencyErrorCode(res);
-      if (code === "IN_PROGRESS") {
-        toast.info("Request already in progress, please wait...");
-      } else if (code === "CONFLICT") {
-        toast.error("Invalid request - please try again");
-      } else {
-        toast.error("Duplicate request detected");
-      }
-    } else if (res.ok) {
-      toast.success("Site deleted");
-      fetchAdminData();
-    }
-  };
-
-  const toggleSiteEnabled = async (id: number, current: boolean) => {
-    const payload = { enabled: !current };
-    const outcome = await mutation.run("toggle_site_enabled", id, payload, (key) =>
-      fetch(`/api/admin/pirate-sites/${id}`, withIdempotencyKey({
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }, key))
-    );
-    if (outcome.blocked || !outcome.response) return;
-    const res = outcome.response;
-
-    if (isIdempotencyError(res)) {
-      const code = await getIdempotencyErrorCode(res);
-      if (code === "IN_PROGRESS") {
-        toast.info("Request already in progress, please wait...");
-      } else if (code === "CONFLICT") {
-        toast.error("Invalid request - please try again");
-      } else {
-        toast.error("Duplicate request detected");
-      }
-    } else if (res.ok) {
-      fetchAdminData();
-    }
-  };
-
   return (
     <AppShell>
       <div className="p-4 md:p-8 max-w-6xl mx-auto page-enter space-y-10">
@@ -268,7 +168,7 @@ export default function AdminPage() {
           <ErrorState
             title="Admin data failed to load"
             message="We couldn't load the admin dashboard. Try logging out and back in."
-            onRetry={fetchAdminData}
+            onRetry={() => { setLoading(true); void fetchAdminData(); }}
           />
         ) : (
           <div className="space-y-10">
@@ -366,69 +266,7 @@ export default function AdminPage() {
               </div>
             </section>
 
-            <section className="space-y-4">
-              <h2 className="text-xl font-heading font-semibold text-white flex items-center gap-2">
-                <LinkIcon className="w-5 h-5 text-emerald-400" /> Pirate & Streaming Search Templates
-              </h2>
-              <div className="grid md:grid-cols-2 gap-6">
-                <div className="glass-panel p-6 rounded-2xl border border-white/[0.08] shadow-xl space-y-4">
-                  <div>
-                    <h3 className="font-heading font-semibold text-white">Add Search Template</h3>
-                    <p className="text-xs text-[#A1AAA6] mt-0.5">Define link templates for external streaming indexing.</p>
-                  </div>
-                  <form onSubmit={addSite} className="space-y-4">
-                    <div>
-                      <label className="text-xs font-medium text-[#A1AAA6] mb-1.5 block">Source Name</label>
-                      <Input value={newSiteName} onChange={e => setNewSiteName(e.target.value)} placeholder="e.g. 1337x" required className="bg-[#08090C] border-white/[0.1]" />
-                    </div>
-                    <div>
-                      <label className="text-xs font-medium text-[#A1AAA6] mb-1.5 block">Search URL Template</label>
-                      <Input value={newSiteUrl} onChange={e => setNewSiteUrl(e.target.value)} placeholder="https://example.com/search?q={q}" required className="bg-[#08090C] border-white/[0.1]" />
-                      <p className="text-[11px] text-muted-foreground mt-1">Use <code className="text-emerald-400">{"{q}"}</code> where the movie title is interpolated.</p>
-                    </div>
-                    <Button type="submit" className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-semibold">
-                      Add Source Template
-                    </Button>
-                  </form>
-                </div>
-
-                <div className="glass-panel rounded-2xl border border-white/[0.08] overflow-hidden shadow-xl">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-white/[0.03] text-xs font-semibold uppercase tracking-wider text-[#A1AAA6] border-b border-white/[0.06]">
-                      <tr>
-                        <th className="p-4">Source</th>
-                        <th className="p-4">Active</th>
-                        <th className="p-4 text-right">Delete</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/[0.04]">
-                      {sites.map((s, index) => (
-                        <tr key={s.id} className="ct-table-row-stagger hover:bg-white/[0.02] transition-colors" style={staggerStyle(index)}>
-                          <td className="p-4 font-medium text-white">{s.name}</td>
-                          <td className="p-4">
-                            <button
-                              onClick={() => toggleSiteEnabled(s.id, s.enabled)}
-                              className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
-                                s.enabled
-                                  ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25'
-                                  : 'bg-white/[0.05] border border-white/[0.08] text-white/50 hover:bg-white/[0.1]'
-                              }`}
-                            >
-                              {s.enabled ? 'Enabled' : 'Disabled'}
-                            </button>
-                          </td>
-                          <td className="p-4 text-right">
-                            <Button size="sm" variant="ghost" className="text-rose-400 hover:bg-rose-500/10 h-7 w-7 p-0" onClick={() => deleteSite(s.id)}>
-                              <Trash className="w-4 h-4" />
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </section>
+            <PirateSitesPanel />
           </div>
         )}
       </div>
