@@ -1,17 +1,18 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import type { CSSProperties } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { MovieRow } from "@/features/movies/movieRepository";
-import { Button } from "@/components/ui/Button";
-import { Input } from "@/components/ui/Input";
+import { markPoster, Poster } from "@/components/ui/Poster";
+import { Segments } from "@/components/ui/Segments";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { LibraryCardSkeleton } from "@/components/ui/Skeleton";
 import { AppShell } from "@/components/AppShell";
 import Link from "next/link";
-import { Plus, Search } from "lucide-react";
+import { removeWithMotion } from "@/components/ui/removal";
+import { Modal } from "@/components/ui/Modal";
+import { Plus, Search, Ellipsis } from "lucide-react";
 import { isAnime } from "@/features/movies/animeClassifier";
 import { MovieDetailsModal } from "@/components/MovieDetailsModal";
 import { useAppStore } from "@/lib/appStore";
@@ -40,22 +41,19 @@ function loadSession(): Partial<LibrarySessionState> {
   } catch { return {}; }
 }
 
-const staggerStyle = (index: number, step = 50) => ({
-  "--ct-stagger-delay": `${index * step}ms`,
-} as CSSProperties);
-
 export default function MovieLibraryPage() {
   const { state, getLibrary, dispatch } = useAppStore();
   const { setScreenDetails } = useScreenContext();
 
-  const saved = loadSession();
-  const [movies, setMovies] = useState<MovieRow[]>([]);
+  const [saved] = useState(loadSession);
+  const [movies, setMovies] = useState<MovieRow[]>(state.library?.data ?? []);
   const [loading, setLoading] = useState(!state.library);
   const [error, setError] = useState(false);
   const [search, setSearch] = useState(saved.search ?? "");
   const [statusFilter, setStatusFilter] = useState(saved.statusFilter ?? "all");
   const [typeFilter, setTypeFilter] = useState(saved.typeFilter ?? "all");
   const [sortBy, setSortBy] = useState(saved.sortBy ?? "added_desc");
+  const [actions, setActions] = useState<MovieRow | null>(null);
   const [selectedItem, setSelectedItem] = useState<{ id: number; type: "movie" | "series" } | null>(null);
   const scrollRestored = useRef(false);
 
@@ -64,14 +62,11 @@ export default function MovieLibraryPage() {
 
   // Load from cache immediately, then refresh in background
   useEffect(() => {
-    if (state.library) {
-      setMovies(state.library.data);
-      setLoading(false);
-    }
     getLibrary(false)
       .then(data => { setMovies(data); setLoading(false); })
       .catch(() => {
         if (!state.library) setError(true);
+        setLoading(false);
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -110,12 +105,13 @@ export default function MovieLibraryPage() {
   }, [search, statusFilter, typeFilter, sortBy]);
 
   const refresh = useCallback(async () => {
-    setError(false);
+    if (!movies.length) setLoading(true);
     try {
       const data = await getLibrary(true);
+      setError(false);
       setMovies(data);
-    } catch { setError(true); }
-  }, [getLibrary]);
+    } catch { setError(true); } finally { setLoading(false); }
+  }, [getLibrary, movies.length]);
 
   const handleStatusUpdate = async (e: React.MouseEvent, id: number, newStatus: string) => {
     e.stopPropagation();
@@ -271,13 +267,13 @@ export default function MovieLibraryPage() {
 
   return (
     <AppShell>
-      <div className="p-4 md:p-8 max-w-6xl mx-auto page-enter">
+      <div className="p-4 md:p-8 ct-wide mx-auto page-enter">
         {loading ? (
           <>
             <div className="flex justify-between items-center mb-8">
               <h1 className="text-3xl font-bold">Library</h1>
             </div>
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+            <div className="ct-grid">
               {Array.from({ length: 12 }).map((_, i) => <LibraryCardSkeleton key={i} />)}
             </div>
           </>
@@ -288,44 +284,30 @@ export default function MovieLibraryPage() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
               <div>
                 <h1 className="font-heading text-3xl md:text-4xl font-extrabold text-[#F5F7F6]">
-                  Movie & Series Library
+                  Your library
                 </h1>
                 <p className="text-sm text-[#A1AAA6] mt-1">
-                  Manage your personal movie collection, ratings, and watch statuses.
+                  Track movies, series and anime in one place.
                 </p>
               </div>
-              <Link href="/movies" onClick={handleSaveScroll}>
-                <Button className="bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-semibold rounded-xl shadow-[0_4px_15px_rgba(16,185,129,0.3)]">
+              <Link className="ct-action self-start" href="/movies" onClick={handleSaveScroll}>
                   <Plus className="w-4 h-4 mr-2" /> Browse Movies
-                </Button>
               </Link>
             </div>
 
-            <div className="glass-panel p-4 rounded-2xl flex flex-col md:flex-row gap-3 mb-8 border-white/[0.08]">
-              <div className="flex-1 relative">
+            <div className="ct-library-tools flex flex-wrap gap-3 mb-4">
+              <div className="grow basis-64 relative">
                 <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-400 pointer-events-none" />
                 <input
                   className="w-full bg-[#0D1013] border border-white/[0.08] rounded-xl pl-10 pr-4 py-2.5 text-sm text-[#F5F7F6] focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/30 placeholder:text-[#A1AAA6]/50"
-                  placeholder="Search library by title..."
+                  aria-label="Search library" type="search" placeholder="Search library by title..."
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                 />
               </div>
               <select
                 className="h-10 rounded-xl border border-white/[0.08] bg-[#0D1013] px-3.5 text-sm text-[#F5F7F6] focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                value={statusFilter}
-                onChange={e => setStatusFilter(e.target.value)}
-              >
-                <option value="all">All Status</option>
-                <option value="pending">Pending (Queue)</option>
-                <option value="watching">Watching</option>
-                <option value="on_hold">On Hold</option>
-                <option value="completed">Completed</option>
-                <option value="dropped">Dropped</option>
-              </select>
-              <select
-                className="h-10 rounded-xl border border-white/[0.08] bg-[#0D1013] px-3.5 text-sm text-[#F5F7F6] focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                value={typeFilter}
+                aria-label="Format" value={typeFilter}
                 onChange={e => setTypeFilter(e.target.value)}
               >
                 <option value="all">All Formats</option>
@@ -334,7 +316,7 @@ export default function MovieLibraryPage() {
               </select>
               <select
                 className="h-10 rounded-xl border border-white/[0.08] bg-[#0D1013] px-3.5 text-sm text-[#F5F7F6] focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                value={sortBy}
+                aria-label="Sort by" value={sortBy}
                 onChange={e => setSortBy(e.target.value)}
               >
                 <option value="added_desc">Recently Added</option>
@@ -344,19 +326,24 @@ export default function MovieLibraryPage() {
               </select>
             </div>
 
+            <Segments label="Watch status" value={statusFilter} onChange={setStatusFilter}
+              items={[["all","All titles"],["pending","Pending (Queue)"],["watching","Watching"],["on_hold","On hold"],["completed","Completed"],["dropped","Dropped"]]}/>
+
             {filteredMovies.length === 0 ? (
               <EmptyState
-                title="Your library is waiting for its first masterpiece."
+                title={movies.length ? "No matching titles" : "Your library is empty"}
                 description="Add a movie or series, or adjust your filters to reveal saved titles."
-                action={<Link href="/movies"><Button>Browse Movies</Button></Link>}
+                action={<Link className="ct-action" href="/movies">Browse Movies</Link>}
               />
             ) : (
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6 py-4 -my-4">
-                {filteredMovies.map((movie, index) => (
-                  <div key={movie.id} className="ct-stagger-item ct-card-lift-wrapper" style={staggerStyle(index)}>
+              <div className="ct-grid py-4 -my-4">
+                {filteredMovies.map(movie => (
+                  <div key={movie.id} data-entry={movie.id} className="ct-card-lift-wrapper">
+                    <button className="ct-overflow" aria-label={`Actions for ${movie.movie_name}`} aria-haspopup="dialog"
+                      onClick={e => { e.currentTarget.focus(); setActions(movie); }}><Ellipsis/></button>
                     <LibraryCard
                       movie={movie}
-                      onClick={() => { handleSaveScroll(); setSelectedItem({ id: movie.tmdb_id, type: movie.type as any }); }}
+                      onClick={() => { handleSaveScroll(); setSelectedItem({ id: movie.tmdb_id, type: movie.type }); }}
                     />
                   </div>
                 ))}
@@ -366,11 +353,28 @@ export default function MovieLibraryPage() {
         )}
       </div>
 
+      <Modal anchored sheet maxWidth="max-w-xs" title={actions?.movie_name ?? "Title actions"} isOpen={!!actions} onClose={() => setActions(null)}>
+        {actions && <div className="grid gap-3">
+          <Link className="ct-action" onClick={handleSaveScroll} href={`/movies/edit/${actions.id}`}>Edit library entry</Link>
+          <button className="ct-action ct-outline" onClick={() => {
+            setActions(null);
+            handleSaveScroll();
+            setSelectedItem({id:actions.tmdb_id,type:actions.type});
+          }}>View details</button>
+        </div>}
+      </Modal>
       <MovieDetailsModal
         isOpen={!!selectedItem}
         onClose={() => setSelectedItem(null)}
         tmdbId={selectedItem?.id || 0}
         type={selectedItem?.type || "movie"}
+        onRemoved={id => {
+          removeWithMotion(() => {
+            dispatch({type:"REMOVE_LIBRARY_ITEM",payload:id});
+            setMovies(prev => prev.filter(movie => movie.id!==id));
+          });
+          void refresh();
+        }}
         onUpdated={refresh}
         onRankChanged={handleRankChanged}
         onNavigate={(id, type) => setSelectedItem({ id, type: type || "movie" })}
@@ -380,63 +384,6 @@ export default function MovieLibraryPage() {
 }
 
 function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void }) {
-  const [imgPhase, setImgPhase] = useState<"loading" | "revealed" | "loaded">(movie.poster_url ? "loading" : "loaded");
-  const [ambientRgb, setAmbientRgb] = useState("");
-  const extractedRef = useRef(false);
-
-  useEffect(() => {
-    if (!movie.poster_url || extractedRef.current) return;
-    const t = setTimeout(() => {
-      extractedRef.current = true;
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      const sep = movie.poster_url!.includes("?") ? "&" : "?";
-      img.src = movie.poster_url! + sep + "_c=1";
-      img.onload = () => {
-        try {
-          const SIZE = 24;
-          const canvas = document.createElement("canvas");
-          canvas.width = SIZE; canvas.height = SIZE;
-          const ctx = canvas.getContext("2d", { willReadFrequently: true });
-          if (!ctx) return;
-          ctx.drawImage(img, 0, 0, SIZE, SIZE);
-          const data = ctx.getImageData(0, 0, SIZE, SIZE).data;
-          type Bucket = { n: number; r: number; g: number; b: number; score: number };
-          const buckets = new Map<string, Bucket>();
-          for (let i = 0; i < data.length; i += 4) {
-            if (data[i + 3] < 180) continue;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            const rn = r / 255, gn = g / 255, bn = b / 255;
-            const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
-            const l = (max + min) / 2;
-            const d = max - min;
-            const s = d === 0 ? 0 : l > 0.5 ? d / (2 - max - min) : d / (max + min);
-            if (l < 0.07 || l > 0.92 || s < 0.12) continue;
-            const key = `${r >> 3}-${g >> 3}-${b >> 3}`;
-            const cur = buckets.get(key) ?? { n: 0, r: 0, g: 0, b: 0, score: 0 };
-            cur.n++; cur.r += r; cur.g += g; cur.b += b;
-            cur.score += 1 + s * 0.6;
-            buckets.set(key, cur);
-          }
-          let best: Bucket | null = null;
-          for (const bk of buckets.values()) { if (!best || bk.score > best.score) best = bk; }
-          if (!best || best.n === 0) return;
-          const rgb = `${Math.round(best.r / best.n)}, ${Math.round(best.g / best.n)}, ${Math.round(best.b / best.n)}`;
-          setAmbientRgb(rgb);
-        } catch {}
-      };
-    }, 100);
-    return () => clearTimeout(t);
-  }, [movie.poster_url]);
-
-  useEffect(() => {
-    if (!movie.poster_url) return;
-    const t = setTimeout(() => {
-      if (imgPhase === "loading") setImgPhase("revealed");
-    }, 180);
-    return () => clearTimeout(t);
-  }, [movie.poster_url, imgPhase]);
-
   const statusConfig = {
     completed: { label: "Completed", className: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" },
     watching: { label: "Watching", className: "bg-blue-500/20 text-blue-400 border-blue-500/30" },
@@ -470,62 +417,24 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
   const numericRating = Number(movie.rating);
   const hasRating = Number.isFinite(numericRating) && numericRating > 0;
 
-  const cardStyle: React.CSSProperties = ambientRgb
-    ? ({ "--ct-ambient-rgb": ambientRgb } as React.CSSProperties)
-    : {};
-
   return (
     <div
       className="ct-library-card glass-panel rounded-2xl overflow-hidden group relative cursor-pointer"
-      data-ambient={ambientRgb ? "true" : undefined}
-      style={cardStyle}
-      onClick={onClick}
+      data-title={movie.movie_name}
     >
-      {/* Poster */}
-      <div className="relative aspect-[2/3] overflow-hidden bg-[#0D1013]">
-        <div
-          className={
-            imgPhase === "loading"
-              ? "absolute inset-0 ct-shimmer"
-              : "absolute inset-0 opacity-0 pointer-events-none transition-opacity duration-300"
-          }
-        />
-        {movie.poster_url ? (
-          <>
-            <img
-              src={movie.poster_url}
-              alt={movie.movie_name}
-              loading="lazy"
-              decoding="async"
-              className={`ct-poster-img absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
-                imgPhase === "loading" ? "opacity-0" : "opacity-100"
-              }`}
-              onLoad={() => {
-                setImgPhase("revealed");
-                setTimeout(() => setImgPhase("loaded"), 80);
-              }}
-              onError={() => setImgPhase("loaded")}
-            />
-            <div
-              className={`absolute inset-0 pointer-events-none backdrop-blur-sm bg-black/10 transition-opacity duration-300 ${
-                imgPhase === "loaded" ? "opacity-0" : "opacity-100"
-              }`}
-            />
-          </>
-        ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-xs text-[#A1AAA6]">
-            No Poster
-          </div>
-        )}
+      <div className="relative aspect-[2/3] overflow-hidden bg-secondary">
+        <Poster url={movie.poster_url} title={movie.movie_name}/>
       </div>
 
       {/* Dark Info Panel */}
       <div className="p-3.5 space-y-2">
         <h3
-          className="font-heading font-bold text-sm text-[#F5F7F6] truncate group-hover:text-emerald-300 transition-colors"
+          className="font-heading font-bold text-sm text-[#F5F7F6] ct-card-title group-hover:text-emerald-300 transition-colors"
           title={movie.movie_name}
         >
-          {movie.movie_name}
+          <button className="text-left after:absolute after:inset-0" onClick={e => { markPoster(e.currentTarget); onClick(); }}>
+            {movie.movie_name}
+          </button>
         </h3>
         <div className="flex gap-2 items-center flex-wrap">
           <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${mediaBadge.className}`}>
@@ -535,7 +444,7 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
             <span className="text-[11px] text-[#A1AAA6]">{movie.release_year}</span>
           ) : null}
         </div>
-        <div className="flex justify-between items-center text-xs pt-1 border-t border-white/[0.06]">
+        <div className="flex gap-1 flex-wrap justify-between items-center text-xs pt-1 border-t border-white/[0.06]">
           <span className={`capitalize text-[11px] font-semibold px-2 py-0.5 rounded-full border ${statusInfo.className}`}>
             {statusInfo.label}
           </span>

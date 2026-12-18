@@ -1,8 +1,9 @@
 "use client";
 
+import { Modal } from "./ui/Modal";
 import { useEffect, useState, useRef, useCallback, useTransition, useMemo } from "react";
 import type { CSSProperties } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { AppShell } from "@/components/AppShell";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -133,6 +134,7 @@ export function CategoryBrowseView({
   const [activeSearchQuery, setActiveSearchQuery] = useState("");
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [searchResults, setSearchResults] = useState<UnifiedSearchResultItem[]>([]);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [searchStatusMessage, setSearchStatusMessage] = useState<string | null>(null);
   const [searchFallbackUsed, setSearchFallbackUsed] = useState(false);
@@ -254,11 +256,12 @@ export function CategoryBrowseView({
   ]);
 
   // Pinned Viewport-Fixed state for search and filter controls
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const headerRef = useRef<HTMLDivElement>(null);
   const [headerHeight, setHeaderHeight] = useState<number>(0);
   const isPinnedRef = useRef(isPinned);
-  isPinnedRef.current = isPinned;
+  useEffect(() => { isPinnedRef.current = isPinned; }, [isPinned]);
 
   useEffect(() => {
     const el = headerRef.current;
@@ -434,7 +437,7 @@ export function CategoryBrowseView({
           setError(true);
         }
         if (!isBackgroundRevalidation) {
-          toast.error(`Could not load ${title}`);
+          if (isAppend || itemsRef.current.length) toast.error(`Could not load ${title}`);
         }
       } finally {
         if (currentReqId === reqIdRef.current) {
@@ -627,6 +630,7 @@ export function CategoryBrowseView({
 
     setIsSearchActive(true);
     setActiveSearchQuery(q);
+    setSearchFailed(false);
     setIsSearching(true);
     setSearchStatusMessage(null);
     setSearchFallbackUsed(false);
@@ -636,6 +640,7 @@ export function CategoryBrowseView({
       const res = await fetch(
         `/api/search?query=${encodeURIComponent(q)}&category=${category}&fallback=false`
       );
+      if (!res.ok) throw new Error("Search failed");
       const data = await res.json();
       const results: UnifiedSearchResultItem[] = data?.data?.results || [];
 
@@ -652,12 +657,13 @@ export function CategoryBrowseView({
         `/api/search?query=${encodeURIComponent(q)}&category=${category}&fallback=true`
       );
       const fallbackData = await fallbackRes.json();
+      if (!fallbackRes.ok) throw new Error("Search failed");
       const fallbackResults: UnifiedSearchResultItem[] = fallbackData?.data?.results || [];
 
       setSearchResults(fallbackResults);
       setSearchFallbackUsed(fallbackData?.data?.fallbackUsed ?? false);
     } catch {
-      toast.error("Search failed. Please retry.");
+      setSearchFailed(true);
       setSearchResults([]);
     } finally {
       setIsSearching(false);
@@ -704,23 +710,23 @@ export function CategoryBrowseView({
             left: "var(--sidebar-width, 0px)",
           }}
           className={cn(
-            "fixed right-0 z-[100] transition-[left,top,padding] duration-300 ease-out motion-reduce:transition-none",
+            "ct-search-top fixed right-0 z-[100] transition-[left,top,padding] duration-300 ease-out motion-reduce:transition-none",
             isPinned
-              ? "top-16 md:top-3 px-3 sm:px-6 md:px-8 pointer-events-none"
-              : "top-14 md:top-0 px-0 pointer-events-auto"
+              ? "top-2 md:top-3 px-3 sm:px-6 md:px-8 pointer-events-none"
+              : "top-0 px-0 pointer-events-auto"
           )}
         >
           <div
             className={cn(
               "transition-all duration-300 ease-out motion-reduce:transition-none pointer-events-auto",
               isPinned
-                ? "mx-auto max-w-7xl rounded-2xl bg-[#0B0E11]/90 backdrop-blur-xl border border-white/[0.12] shadow-[0_16px_40px_rgba(0,0,0,0.8),0_0_1px_rgba(255,255,255,0.1)] p-2.5 sm:p-3"
+                ? "mx-auto ct-wide rounded-2xl bg-[#0B0E11]/90 backdrop-blur-xl border border-white/[0.12] shadow-[0_16px_40px_rgba(0,0,0,0.8),0_0_1px_rgba(255,255,255,0.1)] p-2.5 sm:p-3"
                 : "w-full mx-0 rounded-none bg-[#08090C]/95 backdrop-blur-md border-b border-white/[0.08] border-x-0 border-t-0 px-4 md:px-8 py-3.5 sm:py-4 shadow-none"
             )}
           >
-            <div className={cn("mx-auto", isPinned ? "w-full space-y-2" : "max-w-7xl space-y-3")}>
+            <div className="ct-dock ct-wide mx-auto">
             {/* Top Bar: Title + Unified Search Bar */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="ct-dock-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 sm:gap-3">
                 <div className={cn("transition-transform duration-300 motion-reduce:transition-none shrink-0", isPinned ? "scale-75" : "scale-100")}>
                   {icon}
@@ -744,7 +750,7 @@ export function CategoryBrowseView({
               </div>
 
               {/* Unified TMDB Search Bar with Apply Button */}
-              <form
+              <form role="search"
                 onSubmit={(e) => {
                   e.preventDefault();
                   executeSearch(searchQueryInput);
@@ -755,7 +761,7 @@ export function CategoryBrowseView({
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-400 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder={`Search ${title.toLowerCase()} (TMDB)...`}
+                    aria-label={`Search ${title}`} placeholder={`Search ${title.toLowerCase()}`}
                     value={searchQueryInput}
                     onChange={(e) => setSearchQueryInput(e.target.value)}
                     className={cn(
@@ -776,7 +782,7 @@ export function CategoryBrowseView({
                 </div>
 
                 <Button
-                  type="submit"
+                  type="submit" disabled={isSearching} aria-busy={isSearching}
                   size="sm"
                   className={cn(
                     "bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-bold px-4 rounded-xl shrink-0 shadow-[0_2px_12px_rgba(16,185,129,0.3)] transition-all",
@@ -788,6 +794,12 @@ export function CategoryBrowseView({
               </form>
             </div>
 
+            <button aria-haspopup="dialog" aria-expanded={filtersOpen}
+              onClick={e => {e.currentTarget.focus(); setFiltersOpen(true);}} className="ct-filters">
+              <Filter size={16}/> Sort &amp; filter
+              {hasUnappliedFilterChanges ? " · Draft" : hasAnyActiveFilter ? " · Active" : ""}
+            </button>
+            <Modal title="Sort & filter" anchored sheet isOpen={filtersOpen} onClose={() => setFiltersOpen(false)}>
             {/* Filter Dock (With Explicit Apply Button & Multi-Genre AND Matching) */}
             <div
               className={cn(
@@ -867,7 +879,7 @@ export function CategoryBrowseView({
                   )}
 
                   <Button
-                    onClick={handleApplyFilters}
+                    onClick={() => { handleApplyFilters(); setFiltersOpen(false); }}
                     size="sm"
                     className={cn(
                       "font-bold text-xs gap-1.5 rounded-xl px-4 py-1.5 transition-all shadow-md",
@@ -907,10 +919,10 @@ export function CategoryBrowseView({
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                <div className="flex flex-wrap items-center gap-2 py-2">
                   {/* All Genres chip */}
                   <button
-                    onClick={() => toggleDraftGenre("All")}
+                    aria-pressed={draftGenres.length === 0} onClick={() => toggleDraftGenre("All")}
                     className={cn(
                       "px-3 py-1 rounded-xl text-xs font-semibold whitespace-nowrap transition-all shrink-0",
                       draftGenres.length === 0
@@ -927,7 +939,7 @@ export function CategoryBrowseView({
                     return (
                       <button
                         key={g}
-                        onClick={() => toggleDraftGenre(g)}
+                        aria-pressed={isSelected} onClick={() => toggleDraftGenre(g)}
                         className={cn(
                           "px-3 py-1 rounded-xl text-xs font-semibold whitespace-nowrap flex items-center gap-1 transition-all shrink-0",
                           isSelected
@@ -974,6 +986,7 @@ export function CategoryBrowseView({
               )}
             </div>
 
+            </Modal>
             {/* Status notification for AI auto-expansion */}
             {expandedNotice && (
               <div className="flex items-center gap-2.5 px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs shadow-md animate-fade-in">
@@ -988,15 +1001,15 @@ export function CategoryBrowseView({
         </div>
 
         {/* ── Main View: Search Results vs Catalogue Grid ── */}
-        <div className="p-4 md:px-8 max-w-7xl mx-auto mt-2 page-enter">
+        <div className="p-4 md:px-8 ct-wide mx-auto mt-2 page-enter">
           {isSearchActive ? (
             /* ── Search Results View (filtered by applied filters) ── */
             <div className="space-y-6">
-              <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+              <div className="ct-search-summary justify-between border-b border-white/[0.06] pb-3">
                 <div className="space-y-1">
                   <h2 className="font-heading text-lg md:text-xl font-bold text-[#F5F7F6] flex items-center gap-2">
                     <Search className="w-4 h-4 text-emerald-400" />
-                    Search Results for &ldquo;{activeSearchQuery}&rdquo;
+                    Results for &ldquo;{activeSearchQuery}&rdquo;
                     <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-white/[0.06] text-[#A1AAA6]">
                       {filteredSearchResults.length}{hasAnyActiveFilter ? ` of ${searchResults.length}` : ""} {filteredSearchResults.length === 1 ? "match" : "matches"}
                     </span>
@@ -1035,11 +1048,13 @@ export function CategoryBrowseView({
               )}
 
               {isSearching ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="ct-grid">
                   {Array.from({ length: 12 }).map((_, i) => (
                     <MovieCardSkeleton key={i} />
                   ))}
                 </div>
+              ) : searchFailed ? (
+                <ErrorState title="Search failed" message="Check your connection and try again." onRetry={() => executeSearch(activeSearchQuery)}/>
               ) : searchResults.length === 0 ? (
                 <div className="py-16">
                   <EmptyState
@@ -1062,7 +1077,7 @@ export function CategoryBrowseView({
                     title={`No results match your filters`}
                     description={`Found ${searchResults.length} result${searchResults.length === 1 ? "" : "s"} for "${activeSearchQuery}" but none match your current filter criteria. Try adjusting your filters or reset them.`}
                     action={
-                      <div className="flex gap-3">
+                      <div className="flex flex-wrap gap-3">
                         <Button
                           onClick={() => {
                             setDraftGenres([]);
@@ -1092,7 +1107,7 @@ export function CategoryBrowseView({
                   />
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="ct-grid">
                   {filteredSearchResults.map((item, index) => (
                     <div
                       key={`search-${item.id}-${index}`}
@@ -1131,7 +1146,7 @@ export function CategoryBrowseView({
             /* ── Normal Catalogue Grid (Filtered & Continuous Infinite Scroll) ── */
             <>
               {initialLoading ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="ct-grid">
                   {Array.from({ length: 24 }).map((_, i) => (
                     <MovieCardSkeleton key={i} />
                   ))}
@@ -1161,7 +1176,7 @@ export function CategoryBrowseView({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  <div className="ct-grid">
                     {categoryFilteredItems.map((item, index) => (
                       <div
                         key={`${item.id}-${index}`}

@@ -1,24 +1,20 @@
 "use client";
 
+import { Metric } from "@/components/ui/Metric";
 import { useEffect, useState, useRef, useCallback } from "react";
-import type { CSSProperties } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { AppShell } from "@/components/AppShell";
 import {
   Search,
   X,
   Sparkles,
-  PlayCircle,
   Star,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Info,
   Award,
-  CheckCircle,
-  Lightbulb,
-  Clock,
   Film,
   ListTodo,
 } from "lucide-react";
@@ -30,20 +26,17 @@ import { MovieCard } from "@/components/MovieCard";
 import { HorizontalRow, type RowItem } from "@/components/HorizontalRow";
 import {
   StatCardSkeleton,
-  RecPreviewSkeleton,
   WatchRowSkeleton,
   MovieCardSkeleton,
   Skeleton,
 } from "@/components/ui/Skeleton";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/lib/appStore";
-import { startBackgroundCataloguePrefetch } from "@/features/movies/browseClientCache";
 import type { UnifiedSearchResultItem } from "@/features/movies/searchService";
 import { useScreenContext } from "@/lib/screenContext";
 
 let dashboardCacheRef: { data: any; fetchedAt: number } | null = null;
-const DASHBOARD_TTL = 60_000;
-const HERO_ROTATION_MS = 7_000; // 7 seconds per slide
+
 
 export default function DashboardPage() {
   const { state: appState, getDashboard } = useAppStore();
@@ -60,6 +53,7 @@ export default function DashboardPage() {
   const [activeSearchQuery, setActiveSearchQuery] = useState("");
   const [isSearchActive, setIsSearchActive] = useState(false);
   const [searchResults, setSearchResults] = useState<UnifiedSearchResultItem[]>([]);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [searchStatusMessage, setSearchStatusMessage] = useState<string | null>(null);
   const [searchFallbackUsed, setSearchFallbackUsed] = useState(false);
@@ -67,7 +61,7 @@ export default function DashboardPage() {
   const headerRef = useRef<HTMLDivElement>(null);
   const [headerHeight, setHeaderHeight] = useState<number>(0);
   const isPinnedRef = useRef(isPinned);
-  isPinnedRef.current = isPinned;
+  useEffect(() => { isPinnedRef.current = isPinned; }, [isPinned]);
 
   // Sync displayed titles with chatbot live screen context
   useEffect(() => {
@@ -143,7 +137,7 @@ export default function DashboardPage() {
         return;
       }
 
-      setLoading(true);
+      if (!data) setLoading(true);
       setError(false);
       try {
         const res = await getDashboard(force);
@@ -165,7 +159,6 @@ export default function DashboardPage() {
 
   useEffect(() => {
     fetchDashboard();
-    startBackgroundCataloguePrefetch();
   }, [fetchDashboard]);
 
   const executeSearch = async (queryText: string) => {
@@ -177,6 +170,7 @@ export default function DashboardPage() {
 
     setIsSearchActive(true);
     setActiveSearchQuery(q);
+    setSearchFailed(false);
     setIsSearching(true);
     setSearchStatusMessage(null);
     setSearchFallbackUsed(false);
@@ -186,6 +180,7 @@ export default function DashboardPage() {
       const res = await fetch(
         `/api/search?query=${encodeURIComponent(q)}&category=all&fallback=false`
       );
+      if (!res.ok) throw new Error("Search failed");
       const resJson = await res.json();
       const results: UnifiedSearchResultItem[] = resJson?.data?.results || [];
 
@@ -202,12 +197,13 @@ export default function DashboardPage() {
         `/api/search?query=${encodeURIComponent(q)}&category=all&fallback=true`
       );
       const fallbackJson = await fallbackRes.json();
+      if (!fallbackRes.ok) throw new Error("Search failed");
       const fallbackResults: UnifiedSearchResultItem[] = fallbackJson?.data?.results || [];
 
       setSearchResults(fallbackResults);
       setSearchFallbackUsed(fallbackJson?.data?.fallbackUsed ?? false);
     } catch {
-      toast.error("Search failed. Please retry.");
+      setSearchFailed(true);
       setSearchResults([]);
     } finally {
       setIsSearching(false);
@@ -240,10 +236,10 @@ export default function DashboardPage() {
             left: "var(--sidebar-width, 0px)",
           }}
           className={cn(
-            "fixed right-0 z-[100] transition-[left,top,padding] duration-300 ease-out motion-reduce:transition-none",
+            "ct-search-top fixed right-0 z-[100] transition-[left,top,padding] duration-300 ease-out motion-reduce:transition-none",
             isPinned
-              ? "top-16 md:top-3 px-4 md:px-8 pointer-events-none"
-              : "top-14 md:top-0 px-0 pointer-events-auto"
+              ? "top-2 md:top-3 px-4 md:px-8 pointer-events-none"
+              : "top-0 px-0 pointer-events-auto"
           )}
         >
           <div
@@ -254,8 +250,8 @@ export default function DashboardPage() {
                 : "w-full mx-0 rounded-none bg-[#08090C]/90 md:bg-[#08090C]/80 backdrop-blur-md border-b border-white/[0.08] border-x-0 border-t-0 px-4 md:px-12 py-3.5 shadow-none"
             )}
           >
-            <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-              <form
+            <div className="ct-wide mx-auto flex items-center justify-between gap-4">
+              <form role="search"
                 onSubmit={(e) => {
                   e.preventDefault();
                   executeSearch(searchQueryInput);
@@ -266,7 +262,7 @@ export default function DashboardPage() {
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-400 pointer-events-none" />
                   <input
                     type="text"
-                    placeholder="Search across Movies, Series & Anime (TMDB)..."
+                    aria-label="Search movies, series and anime" placeholder="Search all titles"
                     value={searchQueryInput}
                     onChange={(e) => setSearchQueryInput(e.target.value)}
                     className="w-full bg-[#0D1013] border border-white/[0.1] hover:border-white/[0.18] focus:border-emerald-500/60 rounded-xl pl-10 pr-9 py-2 text-sm text-[#F5F7F6] focus:outline-none focus:ring-1 focus:ring-emerald-500/30 placeholder:text-[#A1AAA6]/50 shadow-inner transition-colors"
@@ -284,11 +280,11 @@ export default function DashboardPage() {
                 </div>
 
                 <Button
-                  type="submit"
+                  type="submit" disabled={isSearching} aria-busy={isSearching}
                   size="sm"
                   className="bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-bold px-4 rounded-xl shrink-0 shadow-[0_2px_12px_rgba(16,185,129,0.3)]"
                 >
-                  Apply
+                  Search
                 </Button>
               </form>
 
@@ -310,12 +306,12 @@ export default function DashboardPage() {
         {/* ── Main View: Unified Search Results vs Dashboard Rails ── */}
         <div className="page-enter">
         {isSearchActive ? (
-          <div className="max-w-7xl mx-auto px-4 md:px-12 py-6 space-y-6">
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+          <div className="ct-wide mx-auto px-4 md:px-12 py-6 space-y-6">
+            <div className="ct-search-summary justify-between border-b border-white/[0.06] pb-3">
               <div>
                 <h2 className="font-heading text-xl font-bold text-[#F5F7F6] flex items-center gap-2">
                   <Search className="w-4 h-4 text-emerald-400" />
-                  Search Results for "{activeSearchQuery}"
+                  Results for &ldquo;{activeSearchQuery}&rdquo;
                   <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-white/[0.06] text-[#A1AAA6]">
                     {searchResults.length} {searchResults.length === 1 ? "match" : "matches"}
                   </span>
@@ -337,12 +333,14 @@ export default function DashboardPage() {
             )}
 
             {isSearching ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+              <div className="ct-grid">
                 {Array.from({ length: 12 }).map((_, i) => (
                   <MovieCardSkeleton key={i} />
                 ))}
               </div>
-            ) : searchResults.length === 0 ? (
+            ) : searchFailed ? (
+                <ErrorState title="Search failed" message="Check your connection and try again." onRetry={() => executeSearch(activeSearchQuery)}/>
+              ) : searchResults.length === 0 ? (
               <div className="py-16">
                 <EmptyState
                   title={`No titles found for "${activeSearchQuery}"`}
@@ -358,7 +356,7 @@ export default function DashboardPage() {
                 />
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+              <div className="ct-grid">
                 {searchResults.map((item, index) => (
                   <div key={`dash-search-${item.id}-${index}`} className="relative group">
                     <MovieCard
@@ -427,20 +425,17 @@ interface DashboardViewProps {
 function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
   const stats = data?.stats;
   const next5 = data?.next5 ?? [];
-  const favoriteGenres = data?.favoriteGenres ?? [];
   const recommendationPreview = data?.recommendationPreview ?? [];
   const heroMovies = data?.heroMovies ?? recommendationPreview.slice(0, 8);
   const insights = data?.insights ?? [];
 
   // Hero state
   const [activeHeroIndex, setActiveHeroIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const heroTimerRef = useRef<NodeJS.Timeout | null>(null);
-
+  const strip = useRef<HTMLDivElement>(null);
   const heroCount = heroMovies.length;
-  const activeMovie = heroMovies[activeHeroIndex] ?? null;
+  const activeMovie = heroMovies[activeHeroIndex] ?? heroMovies[0] ?? null;
 
-  // Auto rotation
+  // Manual navigation
   const nextHero = useCallback(() => {
     if (heroCount <= 1) return;
     setActiveHeroIndex((prev) => (prev + 1) % heroCount);
@@ -452,16 +447,10 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
   }, [heroCount]);
 
   useEffect(() => {
-    if (isPaused || heroCount <= 1) return;
-
-    heroTimerRef.current = setInterval(() => {
-      nextHero();
-    }, HERO_ROTATION_MS);
-
-    return () => {
-      if (heroTimerRef.current) clearInterval(heroTimerRef.current);
-    };
-  }, [isPaused, heroCount, nextHero, activeHeroIndex]);
+    const el = strip.current;
+    const selected = el?.children[activeHeroIndex] as HTMLElement | undefined;
+    if (el && selected) el.scrollTo({left:selected.offsetLeft - (el.clientWidth-selected.offsetWidth)/2});
+  }, [activeHeroIndex]);
 
   // Format recommendations as RowItems
   const recRowItems: RowItem[] = recommendationPreview.map((r: any) => ({
@@ -493,13 +482,13 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
     <div className="space-y-10 pb-16">
       {/* ── 1. DOMINANT CINEMATIC HERO (approx 80vh on desktop) ── */}
       {loading ? (
-        <div className="relative w-full h-[75vh] md:h-[80vh] min-h-[580px] bg-[#0D1013] animate-pulse flex items-end p-6 md:p-14">
-          <div className="space-y-4 max-w-2xl">
+        <div className="relative w-full ct-hero bg-[#0D1013] animate-pulse flex items-end p-6 md:p-14">
+          <div className="space-y-4 min-w-0 w-full max-w-2xl">
             <Skeleton className="h-6 w-32 rounded-full" />
             <Skeleton className="h-12 w-96 rounded-lg" />
             <Skeleton className="h-5 w-64 rounded-md" />
             <Skeleton className="h-16 w-full rounded-md" />
-            <div className="flex gap-4 pt-2">
+            <div className="flex gap-4 min-w-0 pt-2">
               <Skeleton className="h-10 w-32 rounded-xl" />
               <Skeleton className="h-10 w-32 rounded-xl" />
             </div>
@@ -507,35 +496,18 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
         </div>
       ) : activeMovie ? (
         <section
-          className="relative w-full h-[75vh] md:h-[80vh] min-h-[580px] overflow-hidden select-none"
-          onMouseEnter={() => setIsPaused(true)}
-          onMouseLeave={() => setIsPaused(false)}
+          className="relative w-full ct-hero overflow-hidden select-none"
+          aria-label="Featured titles" aria-roledescription="carousel"
+          onKeyDown={e => {
+            if(e.key === "ArrowLeft") prevHero();
+            if(e.key === "ArrowRight") nextHero();
+          }}
         >
-          {/* Backdrop Images with Cross-fade */}
-          {heroMovies.map((movie: any, idx: number) => {
-            const isCurrent = idx === activeHeroIndex;
-            const bgImg = movie.backdrop_url || movie.poster_url;
+          {(() => {
+            const bgImg = activeMovie.backdrop_url || activeMovie.poster_url;
             return (
-              <div
-                key={movie.id || movie.movieId || idx}
-                className={cn(
-                  "absolute inset-0 transition-opacity duration-1000 ease-out",
-                  isCurrent ? "opacity-100 z-0" : "opacity-0 pointer-events-none -z-10"
-                )}
-              >
-                {bgImg ? (
-                  <img
-                    src={bgImg}
-                    alt={movie.title}
-                    className="w-full h-full object-cover object-center scale-105 transition-transform duration-10000 ease-out transform motion-reduce:transform-none"
-                    style={{
-                      transform: isCurrent ? "scale(1.03)" : "scale(1)",
-                    }}
-                  />
-                ) : (
-                  <div className="w-full h-full bg-gradient-to-br from-[#121619] to-[#08090C]" />
-                )}
-
+              <div className="absolute inset-0" key={bgImg}>
+                {bgImg && <img src={bgImg} alt="" fetchPriority="high" className="ct-reveal w-full h-full object-cover"/>}
                 {/* Obsidian Cinema Glass Multi-layered Gradients */}
                 {/* 1. Deep bottom fade */}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#08090C] via-[#08090C]/75 to-transparent" />
@@ -545,10 +517,10 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                 <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-[#08090C]/80 to-transparent" />
               </div>
             );
-          })}
+          })()}
 
           {/* Hero Content Overlay */}
-          <div className="relative z-10 h-full max-w-7xl mx-auto px-4 sm:px-6 md:px-12 flex flex-col justify-end pb-28 md:pb-32">
+          <div className="relative z-10 pt-24 ct-wide mx-auto px-4 sm:px-6 md:px-12 flex flex-col justify-end pb-28 md:pb-32">
             <div className="max-w-2xl md:max-w-3xl space-y-3.5">
               {/* Badge row */}
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -625,15 +597,15 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
           </div>
 
           {/* ── 7-8 Compact Thumbnail Selectors (Docked at Bottom) ── */}
-          <div className="absolute bottom-5 inset-x-0 z-20 px-4 sm:px-6 md:px-12 max-w-7xl mx-auto flex items-center justify-between gap-4">
+          <div className="absolute bottom-5 inset-x-0 z-20 px-4 sm:px-6 md:px-12 ct-wide mx-auto flex items-center justify-between gap-4">
             {/* Thumbnail Strip */}
-            <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2">
+            <div ref={strip} className="ct-strip relative flex items-center gap-2.5 overflow-x-auto hide-scrollbar py-2">
               {heroMovies.slice(0, 8).map((movie: any, idx: number) => {
                 const isSelected = idx === activeHeroIndex;
                 return (
                   <button
                     key={movie.id || movie.movieId || idx}
-                    onClick={() => setActiveHeroIndex(idx)}
+                    aria-pressed={isSelected} aria-label={movie.title} onClick={() => setActiveHeroIndex(idx)}
                     className={cn(
                       "group relative flex items-center gap-2 p-1.5 rounded-xl transition-all duration-300 text-left outline-none shrink-0",
                       "bg-[#121619]/80 backdrop-blur-md border",
@@ -666,8 +638,8 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                     </div>
 
                     {/* Progress indicator when active */}
-                    {isSelected && !isPaused && (
-                      <div className="absolute bottom-0 left-1 right-1 h-0.5 bg-emerald-500 rounded-full animate-pulse" />
+                    {isSelected && (
+                      <div className="absolute bottom-0 left-1 right-1 h-0.5 bg-emerald-500 rounded-full" />
                     )}
                   </button>
                 );
@@ -675,7 +647,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
             </div>
 
             {/* Prev / Next Chevrons */}
-            <div className="hidden sm:flex items-center gap-1.5 shrink-0 bg-[#121619]/80 backdrop-blur-md border border-white/[0.08] p-1 rounded-xl">
+            <div className="flex items-center gap-1.5 shrink-0 bg-[#121619]/80 backdrop-blur-md border border-white/[0.08] p-1 rounded-xl">
               <button
                 onClick={prevHero}
                 className="p-1.5 rounded-lg text-[#A1AAA6] hover:text-[#F5F7F6] hover:bg-white/[0.06] transition-colors"
@@ -696,10 +668,15 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
       ) : null}
 
       {/* ── 2. PERSONALIZED MOVIE RAILS ── */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 md:px-12 space-y-12">
+      <div className="ct-wide mx-auto px-4 sm:px-6 md:px-12 space-y-8">
+        {stats && <dl className="ct-metrics">
+          {([["Library",stats.total],["Completed",stats.watched],["Watching",stats.watching],["Avg. rating",stats.avgRating]] as const).map(([label,value]) =>
+            <div key={label}><dt>{label}</dt><dd><Metric value={value} decimals={label==="Avg. rating" ? 1 : 0}/></dd></div>
+          )}
+        </dl>}
         {/* Rail 1: Recommended For You */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="space-y-1">
               <h2 className="font-heading text-xl md:text-2xl font-bold flex items-center gap-2.5 text-[#F5F7F6]">
                 <Sparkles className="w-5 h-5 text-emerald-400" />
@@ -710,21 +687,13 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
               </p>
             </div>
 
-            <Link href="/movies">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-xs text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
-              >
-                Explore Catalogue →
-              </Button>
-            </Link>
+            <Link href="/movies" className="ct-link">Explore Catalogue →</Link>
           </div>
 
           {loading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
+            <div className="ct-rail flex gap-4 overflow-hidden">
               {Array.from({ length: 6 }).map((_, i) => (
-                <RecPreviewSkeleton key={i} />
+                <MovieCardSkeleton key={i} />
               ))}
             </div>
           ) : recRowItems.length === 0 ? (
@@ -733,11 +702,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                 title="Recommendations are shaping your taste"
                 description="Rate and log more movies to sharpen your AI personalized recommendations."
                 action={
-                  <Link href="/movies">
-                    <Button size="sm" className="bg-emerald-500 text-[#08090C] hover:bg-emerald-400">
-                      Browse Movies
-                    </Button>
-                  </Link>
+                  <Link href="/movies" className="ct-action">Browse Movies</Link>
                 }
                 compact
               />
@@ -754,7 +719,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
 
         {/* Rail 2: Up Next in Queue */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="space-y-1">
               <h2 className="font-heading text-xl md:text-2xl font-bold flex items-center gap-2.5 text-[#F5F7F6]">
                 <ListTodo className="w-5 h-5 text-emerald-400" />
@@ -765,15 +730,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
               </p>
             </div>
 
-            <Link href="/recommendations">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-xs text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
-              >
-                Manage Queue →
-              </Button>
-            </Link>
+            <Link href="/recommendations" className="ct-link">Manage Queue →</Link>
           </div>
 
           {loading ? (
@@ -788,11 +745,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                 title="Your watch queue is empty"
                 description="Add pending titles from Catalogue or Library to build your personalized watch order."
                 action={
-                  <Link href="/movies">
-                    <Button size="sm" className="bg-emerald-500 text-[#08090C] hover:bg-emerald-400">
-                      Browse Catalogue
-                    </Button>
-                  </Link>
+                  <Link href="/movies" className="ct-action">Browse Catalogue</Link>
                 }
                 compact
               />
@@ -801,7 +754,8 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {next5.map((movie: any, idx: number) => (
                 <div
-                  key={movie.id}
+                  key={movie.id} role="button" tabIndex={0}
+                  onKeyDown={e => { if(e.key === "Enter" || e.key === " ") { e.preventDefault(); e.currentTarget.click(); } }}
                   onClick={() =>
                     onSelectMovie(movie.tmdb_id, movie.type === "series" ? "series" : "movie")
                   }
@@ -850,7 +804,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
 
         {/* ── 3. TASTE DNA & INSIGHTS ── */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="space-y-1">
               <h2 className="font-heading text-xl md:text-2xl font-bold flex items-center gap-2.5 text-[#F5F7F6]">
                 <Award className="w-5 h-5 text-emerald-400" />
@@ -860,15 +814,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                 Calculated strictly from your actual ratings and watch history
               </p>
             </div>
-            <Link href="/profile">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-xs text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
-              >
-                Profile DNA →
-              </Button>
-            </Link>
+            <Link href="/profile" className="ct-link">Profile DNA →</Link>
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -894,7 +840,7 @@ function DashboardView({ data, loading, onSelectMovie }: DashboardViewProps) {
                   <p className="text-[11px] uppercase tracking-wider font-semibold text-[#A1AAA6] mb-1">
                     {insight.title}
                   </p>
-                  <p className="text-lg font-heading font-bold text-[#F5F7F6] truncate max-w-full">
+                  <p className="text-lg font-heading font-bold text-[#F5F7F6] max-w-full">
                     {insight.value}
                   </p>
                   <p className="text-[11px] text-[#A1AAA6]/70 mt-1">

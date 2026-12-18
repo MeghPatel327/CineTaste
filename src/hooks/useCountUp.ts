@@ -2,13 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 
-/**
- * Counts from 0 → target with ease-out cubic.
- *
- * - Animates once when target first becomes a positive number.
- * - Safe to call with undefined/null while data is loading — shows "0".
- * - Handles strings (e.g. avgRating comes as "8.1" from toFixed).
- */
 export function useCountUp(
   target: number | string | null | undefined,
   duration = 800,
@@ -19,38 +12,21 @@ export function useCountUp(
     : typeof target === "string" ? parseFloat(target) : target;
 
   const [value, setValue] = useState(0);
-  const hasAnimated = useRef(false);
-  const rafRef = useRef<number | null>(null);
-
+  const current = useRef(0);
   useEffect(() => {
-    // Not ready yet
-    if (numericTarget === undefined || isNaN(numericTarget)) return;
-    // Already animated — don't repeat
-    if (hasAnimated.current) return;
-    hasAnimated.current = true;
-
-    // Zero target — just show 0 instantly
-    if (numericTarget === 0) {
-      setValue(0);
-      return;
-    }
-
-    const final = numericTarget;
+    if (numericTarget === undefined || !Number.isFinite(numericTarget)) return;
+    const from = current.current;
     const start = performance.now();
-
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+    let frame: number;
     const tick = (now: number) => {
-      const progress = Math.min((now - start) / duration, 1);
-      const eased = 1 - Math.pow(1 - progress, 3); // ease-out cubic
-      setValue(eased * final);
-      if (progress < 1) {
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
-        setValue(final);
-      }
+      const t = reduce.matches || duration <= 0 ? 1 : Math.max(0,Math.min(1,(now-start)/duration));
+      current.current = t === 1 ? numericTarget : from+(numericTarget-from)*(1-(1-t)**3);
+      setValue(current.current);
+      if(t < 1) frame=requestAnimationFrame(tick);
     };
-
-    rafRef.current = requestAnimationFrame(tick);
-    return () => { if (rafRef.current !== null) cancelAnimationFrame(rafRef.current); };
+    frame=requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
   }, [numericTarget, duration]);
 
   const display = decimals > 0

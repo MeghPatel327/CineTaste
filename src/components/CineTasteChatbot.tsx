@@ -1,5 +1,6 @@
 "use client";
 
+import { nearLatest } from "./ui/interaction";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import { useScreenContext } from "@/lib/screenContext";
@@ -38,7 +39,13 @@ export type ChatMessage = ChatTurnMessage;
  * Formats headings, bullet points, numbered lists, blockquotes, horizontal rules,
  * links, **bold**, *italic*, and `code` blocks.
  */
-function MarkdownContent({ content }: { content: string }) {
+const MarkdownContent = React.memo(function MarkdownContent({content}: {content:string}) {
+  return <>{content.split("```").map((part,index) => index%2
+    ? <pre key={index} tabIndex={0}><code>{part.replace(/^[\w+-]*\n/, "")}</code></pre>
+    : <MarkdownText key={index} content={part}/>)}</>;
+});
+
+function MarkdownText({ content }: { content: string }) {
   const rendered = useMemo(() => {
     const lines = content.split("\n");
     return lines.map((line, idx) => {
@@ -205,10 +212,10 @@ export function CineTasteChatbot() {
 
   // Check auth state if not yet fetched
   useEffect(() => {
-    if (!appStoreState.userFetched) {
+    if (pathname !== "/login" && pathname !== "/register" && !appStoreState.userFetched) {
       getUser();
     }
-  }, [appStoreState.userFetched, getUser]);
+  }, [appStoreState.userFetched, getUser, pathname]);
 
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -270,16 +277,47 @@ export function CineTasteChatbot() {
     [storageKey]
   );
 
-  // Auto-scroll to bottom of message list
+  const panel = useRef<HTMLDialogElement>(null);
+  const following = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
   const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = messagesEndRef.current?.parentElement;
+    if (list) list.scrollTop = list.scrollHeight;
+    following.current = true;
+    setShowLatest(false);
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      scrollToBottom();
+    const open = () => setIsOpen(true);
+    window.addEventListener("ct-open-chat", open);
+    return () => window.removeEventListener("ct-open-chat", open);
+  }, []);
+
+  useEffect(() => {
+    const dialog = panel.current;
+    if (!dialog || !isOpen) return;
+    dialog.showModal();
+    scrollToBottom();
+    const viewport = window.visualViewport;
+    function resize() {
+      if (!viewport || !dialog) return;
+      dialog.style.setProperty("--chat-height", viewport.height + "px");
+      dialog.style.setProperty("--chat-top", viewport.offsetTop + "px");
+      if (following.current) scrollToBottom();
     }
-  }, [messages, isOpen, scrollToBottom]);
+    resize();
+    viewport?.addEventListener("resize",resize);
+    viewport?.addEventListener("scroll",resize);
+    return () => {
+      viewport?.removeEventListener("resize",resize);
+      viewport?.removeEventListener("scroll",resize);
+      dialog.close();
+    };
+  }, [isOpen, scrollToBottom]);
+
+  useEffect(() => {
+    if (isOpen && following.current) scrollToBottom();
+  }, [messages,isOpen,progress,errorMessage,isLoading,scrollToBottom]);
 
   const sendTaskRequest = async (body: object): Promise<AgentTurnResult> => {
     for (let attempt = 0; ; attempt++) {
@@ -393,13 +431,14 @@ export function CineTasteChatbot() {
       requestInFlightRef.current = false;
       setIsLoading(false);
       setProgress(undefined);
-      setTimeout(() => textareaRef.current?.focus(), 50);
+
     }
   };
 
   const handleSendMessage = async (textToSend?: string) => {
     const rawContent = (textToSend || input).trim();
     if (!rawContent || requestInFlightRef.current || confirmingActionId) return;
+    following.current = true;
     setInput("");
     setFailedTurn(null);
     const { turnId, userMessage, nextMessages } = createUserTurn(messages, rawContent);
@@ -433,7 +472,7 @@ export function CineTasteChatbot() {
   const handleCancelConfirmation = (messageId: string, confirmation: PendingConfirmation) => handleConfirmation(messageId, confirmation, true);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (!e.nativeEvent.isComposing && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSendMessage();
     }
@@ -466,14 +505,14 @@ export function CineTasteChatbot() {
 
   // Completely hide on login, register, and unauthenticated pages
   const isAuthPage = pathname === "/login" || pathname === "/register";
-  if (isAuthPage || (appStoreState.userFetched && !user)) {
+  if (isAuthPage || !user) {
     return null;
   }
 
   return (
     <>
       {/* ── Round Floating Chatbot Trigger Button ── */}
-      <div className="fixed bottom-6 right-6 z-[9998]">
+      {pathname === "/" && <div className="ct-chat-trigger">
         <button
           id="cinetaste-chat-toggle-btn"
           onClick={() => setIsOpen((prev) => !prev)}
@@ -481,40 +520,20 @@ export function CineTasteChatbot() {
             "relative group flex items-center justify-center w-14 h-14 rounded-full shadow-2xl transition-all duration-300",
             "bg-gradient-to-tr from-emerald-600 via-teal-600 to-cyan-500 hover:from-emerald-500 hover:to-cyan-400 text-white",
             "border border-white/20 hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-emerald-400/50",
-            isOpen && "rotate-90 bg-zinc-800 text-zinc-300 border-zinc-700"
+            isOpen && "bg-zinc-800 text-zinc-300 border-zinc-700"
           )}
           aria-label={isOpen ? "Close CineTaste AI Chat" : "Open CineTaste AI Chat"}
           title={isOpen ? "Close Chat" : "Ask CineTaste AI"}
         >
-          {isOpen ? (
-            <X className="w-6 h-6 transition-transform duration-200" />
-          ) : (
-            <>
-              <Sparkles className="w-6 h-6 animate-pulse" />
-              {/* Online pulse indicator */}
-              <span className="absolute top-0 right-0 flex h-3.5 w-3.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500 border-2 border-background" />
-              </span>
-            </>
-          )}
+          <X className={cn("absolute transition-all", !isOpen && "opacity-0 scale-75")}/>
+          <Sparkles className={cn("transition-all", isOpen && "opacity-0 scale-75")}/>
         </button>
-      </div>
+      </div>}
 
-      {/* ── Chat Panel ── */}
       {isOpen && (
-        <div
-          id="cinetaste-chat-panel"
-          className={cn(
-            "fixed z-[9999] flex flex-col overflow-hidden shadow-2xl transition-all duration-200",
-            // Directly above floating button with right edges aligned
-            "bottom-24 right-6 left-auto top-auto",
-            // Responsive width and height ensuring panel stays fully inside viewport
-            "w-[calc(100vw-3rem)] sm:w-[420px] max-w-[420px]",
-            "h-[580px] max-h-[calc(100dvh-7.5rem)] rounded-2xl",
-            "bg-[#0d121d]/95 backdrop-blur-2xl border border-white/10"
-          )}
-        >
+        <dialog id="cinetaste-chat-panel" aria-label="CineTaste AI" ref={panel}
+          onCancel={() => setIsOpen(false)}
+          onClick={e => {if(e.target === e.currentTarget) setIsOpen(false);}}>
           {/* ── Header ── */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-white/[0.02]">
             <div className="flex items-center gap-2.5">
@@ -542,7 +561,7 @@ export function CineTasteChatbot() {
               {messages.length > 0 && (
                 <button
                   onClick={handleClearHistory}
-                  title="Clear conversation"
+                  disabled={isLoading || !!confirmingActionId} title="Clear conversation"
                   className="p-1.5 rounded-lg hover:bg-white/10 hover:text-foreground transition-colors"
                   aria-label="Clear chat"
                 >
@@ -569,9 +588,13 @@ export function CineTasteChatbot() {
           </div>
 
           {/* ── Messages List ── */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3.5 scrollbar-thin scrollbar-thumb-white/10">
+          <div role="log" aria-label="Conversation" className="ct-messages flex-1 min-h-0 overflow-y-auto p-4 space-y-5" onScroll={e => {
+            const el = e.currentTarget;
+            following.current = nearLatest(el.scrollHeight, el.scrollTop, el.clientHeight);
+            setShowLatest(!following.current);
+          }}>
             {messages.length === 0 ? (
-              <div className="h-full flex flex-col justify-center items-center text-center px-4 py-6">
+              <div className="min-h-full flex flex-col justify-center items-center text-center py-4">
                 <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500/20 to-teal-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-3 shadow-inner">
                   <Sparkles className="w-6 h-6" />
                 </div>
@@ -637,9 +660,9 @@ export function CineTasteChatbot() {
                     )}
                     <div
                       className={cn(
-                        "rounded-2xl px-3.5 py-2.5 max-w-[85%] text-xs md:text-sm break-words shadow-sm",
+                        "rounded-2xl px-3.5 py-2.5 min-w-0 max-w-[90%] text-sm break-words shadow-sm",
                         isUser
-                          ? "bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-tr-sm"
+                          ? "bg-gradient-to-r from-emerald-800 to-teal-800 text-white rounded-tr-sm"
                           : "bg-white/[0.05] border border-white/10 text-foreground rounded-tl-sm"
                       )}
                     >
@@ -798,6 +821,7 @@ export function CineTasteChatbot() {
             <div ref={messagesEndRef} />
           </div>
 
+          {showLatest && <button className="ct-latest" onClick={scrollToBottom}>Jump to latest ↓</button>}
           {/* ── Input Bar ── */}
           <div className="p-3 border-t border-white/10 bg-white/[0.02]">
             <form
@@ -808,12 +832,12 @@ export function CineTasteChatbot() {
               className="flex items-center gap-2 bg-white/[0.04] border border-white/10 focus-within:border-emerald-500/50 rounded-xl px-3 py-1.5 transition-colors"
             >
               <textarea
-                ref={textareaRef}
+                ref={textareaRef} aria-label="Message CineTaste AI"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Ask about movies, watchlist, or this screen..."
-                disabled={isLoading}
+                readOnly={isLoading}
                 rows={1}
                 className="flex-1 bg-transparent border-0 outline-none resize-none text-xs md:text-sm text-foreground placeholder:text-muted-foreground max-h-24 min-h-[24px] py-1 leading-normal"
               />
@@ -836,7 +860,7 @@ export function CineTasteChatbot() {
               <span>CineTaste AI</span>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
     </>
   );

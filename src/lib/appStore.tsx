@@ -210,16 +210,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (libraryInflight.current) return libraryInflight.current;
 
     libraryInflight.current = fetch("/api/movies")
-      .then(res => res.ok ? res.json() : { data: [] })
+      .then(res => {
+        if (!res.ok) throw new Error("Library request failed");
+        return res.json();
+      })
       .then(json => {
         const data = json.data ?? [];
         dispatch({ type: "SET_LIBRARY", payload: data });
         libraryInflight.current = null;
         return data;
       })
-      .catch(() => {
+      .catch(error => {
         libraryInflight.current = null;
-        return cached?.data ?? [];
+        if (cached) return cached.data;
+        throw error;
       });
 
     return libraryInflight.current;

@@ -40,8 +40,9 @@ export function AppShell({ children }: AppShellProps) {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground selection:bg-emerald-500/20 selection:text-emerald-300">
+      <a href="#content" className="sr-only focus:not-sr-only focus:fixed focus:z-[201] bg-secondary p-3">Skip to content</a>
       <Sidebar isAdmin={isAdmin} />
-      <main className="flex-1 min-w-0 pt-14 md:pt-0 pb-20 md:pb-0">
+      <main className="ct-main flex-1 min-w-0" id="content">
         {children}
       </main>
     </div>

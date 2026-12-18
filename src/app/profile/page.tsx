@@ -1,13 +1,13 @@
 "use client";
 
+import { Metric } from "@/components/ui/Metric";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { ErrorState } from "@/components/ui/ErrorState";
-import { ProfileCardSkeleton, Skeleton } from "@/components/ui/Skeleton";
+import { ProfileCardSkeleton } from "@/components/ui/Skeleton";
 import { Button } from "@/components/ui/Button";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import {
-  User,
   Shield,
   Calendar,
   Film,
@@ -18,7 +18,6 @@ import {
   LogOut,
   Sparkles,
   Dna,
-  Award,
   ThumbsUp,
   ThumbsDown,
   Compass,
@@ -124,7 +123,7 @@ export default function ProfilePage() {
         </div>
 
         {loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <ProfileCardSkeleton />
             <ProfileCardSkeleton />
           </div>
@@ -135,13 +134,13 @@ export default function ProfilePage() {
             onRetry={fetchProfile}
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* ── Left Column: Profile Card + Taste DNA ── */}
             <div className="space-y-8">
               {/* Profile Card */}
               <div className="glass-panel p-6 rounded-2xl space-y-6">
                 <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-emerald-900/40 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-2xl font-heading font-extrabold uppercase shadow-[0_0_25px_rgba(16,185,129,0.2)]">
+                  <div className="w-16 h-16 shrink-0 rounded-2xl bg-gradient-to-br from-emerald-500/20 to-emerald-900/40 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-2xl font-heading font-extrabold uppercase shadow-[0_0_25px_rgba(16,185,129,0.2)]">
                     {profile.username.charAt(0)}
                   </div>
                   <div>
@@ -169,7 +168,7 @@ export default function ProfilePage() {
                       <Film className="w-4 h-4 text-emerald-400" /> Completed
                     </span>
                     <span className="font-medium text-[#F5F7F6]">
-                      {profile.moviesWatched}
+                      <Metric value={profile.moviesWatched}/>
                     </span>
                   </div>
                   {profile.watchingCount > 0 && (
@@ -178,7 +177,7 @@ export default function ProfilePage() {
                         <Film className="w-4 h-4 text-cyan-400" /> Currently Watching
                       </span>
                       <span className="font-medium text-[#F5F7F6]">
-                        {profile.watchingCount}
+                        <Metric value={profile.watchingCount}/>
                       </span>
                     </div>
                   )}
@@ -188,7 +187,7 @@ export default function ProfilePage() {
                         <Film className="w-4 h-4 text-purple-400" /> On Hold
                       </span>
                       <span className="font-medium text-[#F5F7F6]">
-                        {profile.onHoldCount}
+                        <Metric value={profile.onHoldCount}/>
                       </span>
                     </div>
                   )}
@@ -197,7 +196,7 @@ export default function ProfilePage() {
                       <Star className="w-4 h-4 text-amber-400" /> Average Rating
                     </span>
                     <span className="font-medium text-[#F5F7F6]">
-                      {profile.avgRating} / 10
+                      <Metric value={profile.avgRating} decimals={1}/> / 10
                     </span>
                   </div>
                   <div className="flex justify-between items-center text-[#A1AAA6]">
@@ -326,7 +325,7 @@ export default function ProfilePage() {
                         <div key={idx} className="space-y-1">
                           <div className="flex justify-between text-xs">
                             <span className="text-[#F5F7F6] font-medium">{g.name}</span>
-                            <span className="text-[#A1AAA6] font-mono">{pct}%</span>
+                            <span className="text-[#A1AAA6] font-mono"><Metric value={pct} suffix="%"/></span>
                           </div>
                           <div className="h-2 w-full bg-[#0D1013] rounded-full overflow-hidden border border-white/[0.06]">
                             <div
@@ -353,11 +352,11 @@ export default function ProfilePage() {
                 </h3>
                 <form onSubmit={handlePasswordChange} className="space-y-4 pt-1">
                   <div>
-                    <label className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
+                    <label htmlFor="current-password" className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
                       Current Password
                     </label>
                     <input
-                      type="password"
+                      type="password" id="current-password" autoComplete="current-password"
                       required
                       value={currentPassword}
                       onChange={(e) => setCurrentPassword(e.target.value)}
@@ -365,11 +364,11 @@ export default function ProfilePage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
+                    <label htmlFor="new-password" className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
                       New Password
                     </label>
                     <input
-                      type="password"
+                      type="password" id="new-password" autoComplete="new-password"
                       required
                       minLength={6}
                       value={newPassword}
@@ -378,11 +377,11 @@ export default function ProfilePage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
+                    <label htmlFor="repeat-password" className="block text-xs font-semibold text-[#A1AAA6] uppercase tracking-wider mb-1.5">
                       Confirm New Password
                     </label>
                     <input
-                      type="password"
+                      type="password" id="repeat-password" autoComplete="new-password"
                       required
                       minLength={6}
                       value={confirmPassword}
@@ -393,7 +392,7 @@ export default function ProfilePage() {
 
                   <Button
                     type="submit"
-                    disabled={isChangingPassword}
+                    aria-busy={isChangingPassword} disabled={isChangingPassword}
                     className="w-full bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-semibold py-2.5 rounded-xl shadow-[0_4px_15px_rgba(16,185,129,0.3)] transition-all"
                   >
                     {isChangingPassword ? "Updating..." : "Update Password"}

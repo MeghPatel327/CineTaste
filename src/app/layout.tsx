@@ -1,7 +1,8 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
-import { Toaster } from "sonner";
+import "./cinema.css";
+import { Notifications } from "@/components/ui/Notifications";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { AppStoreProvider } from "@/lib/appStore";
 import { ScreenContextProvider } from "@/lib/screenContext";
@@ -16,6 +17,12 @@ const plusJakartaSans = Plus_Jakarta_Sans({
   variable: "--font-heading",
   subsets: ["latin"],
 });
+
+export const viewport: Viewport = {
+  themeColor: "#08090c",
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+};
 
 export const metadata: Metadata = {
   title: "CineTaste",
@@ -35,7 +42,7 @@ export default function RootLayout({
             <ScreenContextProvider>
               {children}
               <CineTasteChatbot />
-              <Toaster richColors position="bottom-right" />
+              <Notifications />
             </ScreenContextProvider>
           </AppStoreProvider>
         </ThemeProvider>

@@ -5,7 +5,7 @@ import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Star } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 
 interface RatingModalProps {
   isOpen: boolean;
@@ -38,7 +38,7 @@ export function RatingModal({ isOpen, onClose, onSubmit, title = "Rate this Movi
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={title} maxWidth="max-w-md">
+    <Modal sheet isOpen={isOpen} onClose={onClose} title={title} maxWidth="max-w-md">
       <div className="flex flex-col items-center text-center">
         <Star className="w-12 h-12 text-yellow-500 mb-4" />
         <p className="text-muted-foreground mb-6">
@@ -49,7 +49,7 @@ export function RatingModal({ isOpen, onClose, onSubmit, title = "Rate this Movi
           <div className="flex items-center justify-center gap-4 mb-6">
             <span className="font-bold text-xl">Score:</span>
             <Input 
-              type="number" 
+              aria-label="Score out of 10" type="number"
               min="0" 
               max="10" 
               step="0.1"
@@ -61,9 +61,9 @@ export function RatingModal({ isOpen, onClose, onSubmit, title = "Rate this Movi
             <span className="text-muted-foreground">/ 10</span>
           </div>
 
-          <div className="flex gap-4">
+          <div className="flex flex-wrap gap-3">
             <Button type="button" variant="outline" onClick={onClose} className="flex-1">Cancel</Button>
-            <Button type="submit" className="flex-1" disabled={submitting}>
+            <Button type="submit" className="flex-1" aria-busy={submitting} disabled={submitting}>
               {submitting ? "Saving..." : "Save & Complete"}
             </Button>
           </div>

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowDown, ArrowUp, GripVertical, Link as LinkIcon, Pencil, Trash } from "lucide-react";
+import { HoldToConfirm } from "@/components/ui/HoldToConfirm";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useAppStore } from "@/lib/appStore";
@@ -109,7 +110,7 @@ function EditSiteDialog({ site, onClose, onSave }: {
         <fieldset disabled={saving} className="space-y-4">
           <SiteFieldsForm draft={draft} onChange={setDraft} prefix="edit-source" />
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={draft.enabled} className="accent-emerald-500"
+            <input type="checkbox" role="switch" checked={draft.enabled} className="ct-switch"
               onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
             Enabled
           </label>
@@ -214,7 +215,7 @@ export function PirateSitesPanel() {
   };
 
   const remove = (site: WatchSite) => {
-    if (!sites || !window.confirm(`Delete ${site.name}?`)) return;
+    if (!sites) return;
     void mutateSite("delete_site", site.id, { id: site.id }, `${sitesUrl}/${site.id}`, { method: "DELETE" },
       "Deleting source…", "Source deleted.", () => applySites(sites.filter((row) => row.id !== site.id)));
   };
@@ -287,7 +288,7 @@ export function PirateSitesPanel() {
               const next = position >= 0 ? enabled[position + 1] : undefined;
               const canDrag = site.enabled && !inactive && enabled.length > 1;
               return (
-                <li key={site.id} data-site-id={site.id}
+                <li key={site.id} data-site-id={site.id} data-lift={dragging === site.id}
                   onDragOver={(event) => {
                     if (canDrag && dragging !== null && dragging !== site.id) {
                       event.preventDefault();
@@ -314,7 +315,7 @@ export function PirateSitesPanel() {
                     <GripVertical className="size-4" />
                   </span>
                   <span className="min-w-24 flex-1 break-words text-sm font-medium text-white">{site.name}</span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <button type="button" aria-label={`${site.enabled ? "Disable" : "Enable"} ${site.name}`}
                       disabled={inactive} onClick={() => toggle(site)}
                       className={`rounded-full border px-2.5 py-1 text-xs font-medium disabled:opacity-50 ${site.enabled
@@ -328,8 +329,9 @@ export function PirateSitesPanel() {
                       title="Move Down" disabled={inactive || !next} onClick={() => next && void move(site.id, next.id)}><ArrowDown className="size-4" /></Button>
                     <Button type="button" size="icon" variant="ghost" className="size-8" aria-label={`Edit ${site.name}`}
                       title="Edit" disabled={inactive} onClick={() => { setEditing(site); setStatus(""); setError(""); }}><Pencil className="size-4" /></Button>
-                    <Button type="button" size="icon" variant="ghost" className="size-8 text-rose-400" aria-label={`Delete ${site.name}`}
-                      title="Delete" disabled={inactive} onClick={() => remove(site)}><Trash className="size-4" /></Button>
+                    <HoldToConfirm label={`Delete ${site.name}`} disabled={inactive} onConfirm={() => remove(site)}>
+                      <Trash className="size-4"/>
+                    </HoldToConfirm>
                   </div>
                 </li>
               );

@@ -1,37 +1,18 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import circleLogo from "../../public/branding/circle_logo.png";
 import wideLogo from "../../public/branding/wide_logo.png";
-
-const LOADING_MESSAGES = [
-  "Loading CineTaste...",
-  "Finding your next favorite movie...",
-  "Building your recommendations...",
-  "Analyzing your movie taste...",
-  "Preparing your library...",
-  "Rolling the film...",
-  "Almost ready...",
-];
 
 interface BrandLogoProps {
   variant: "compact" | "full" | "loading";
   className?: string;
   imageClassName?: string;
+  message?: string;
 }
 
-export function BrandLogo({ variant, className, imageClassName }: BrandLogoProps) {
-  const [loadingMessage, setLoadingMessage] = useState(LOADING_MESSAGES[0]);
-
-  useEffect(() => {
-    if (variant === "loading") {
-      const randomMsg = LOADING_MESSAGES[Math.floor(Math.random() * LOADING_MESSAGES.length)];
-      setLoadingMessage(randomMsg);
-    }
-  }, [variant]);
-
+export function BrandLogo({ variant, className, imageClassName, message }: BrandLogoProps) {
   if (variant === "compact") {
     return (
       <div className={cn("relative flex items-center justify-center", className)}>
@@ -39,7 +20,7 @@ export function BrandLogo({ variant, className, imageClassName }: BrandLogoProps
           src={circleLogo}
           alt="CineTaste"
           className={cn("w-full h-auto object-contain", imageClassName)}
-          priority
+          sizes="80px"
         />
       </div>
     );
@@ -51,8 +32,9 @@ export function BrandLogo({ variant, className, imageClassName }: BrandLogoProps
         <Image
           src={wideLogo}
           alt="CineTaste Logo"
+          loading="eager"
           className={cn("w-full h-auto object-contain", imageClassName)}
-          priority
+          sizes="176px"
         />
       </div>
     );
@@ -70,11 +52,11 @@ export function BrandLogo({ variant, className, imageClassName }: BrandLogoProps
             "motion-safe:animate-[spin_2.5s_linear_infinite]", 
             imageClassName
           )}
-          priority
+          sizes="80px"
         />
       </div>
-      <p className="text-muted-foreground animate-pulse font-medium text-center">
-        {loadingMessage}
+      <p role="status" className="text-muted-foreground animate-pulse font-medium text-center">
+        {message ?? "Loading CineTaste…"}
       </p>
     </div>
   );

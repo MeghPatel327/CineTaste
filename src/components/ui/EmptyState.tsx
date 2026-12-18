@@ -15,7 +15,7 @@ export function EmptyState({ title, description, icon, action, compact = false }
     <div
       className={cn(
         "flex flex-col items-center justify-center text-center gap-5",
-        compact ? "py-8 px-4" : "p-12 bg-card rounded-xl border border-border min-h-[320px]"
+        compact ? "py-8 px-4" : "p-5 sm:p-10 bg-card rounded-xl border border-border min-h-[320px]"
       )}
     >
       <div className="text-muted-foreground/60">

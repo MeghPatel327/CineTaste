@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { TableRowSkeleton, Skeleton } from "@/components/ui/Skeleton";
 import { AppShell } from "@/components/AppShell";
@@ -75,7 +75,7 @@ export default function AdminPage() {
     } else if (res.ok) {
       toast.success("Role updated");
       fetchAdminData();
-    }
+    } else toast.error("Unable to save this change. Try again.");
   };
 
   const toggleUserBlock = async (id: number, currentlyBlocked: boolean) => {
@@ -102,7 +102,7 @@ export default function AdminPage() {
     } else if (res.ok) {
       toast.success("Block status updated");
       fetchAdminData();
-    }
+    } else toast.error("Unable to save this change. Try again.");
   };
 
   const resetPassword = async (id: number) => {
@@ -201,7 +201,7 @@ export default function AdminPage() {
               </div>
 
               <div className="glass-panel rounded-2xl border border-white/[0.08] overflow-x-auto shadow-2xl">
-                <table className="w-full text-left text-sm">
+                <table aria-label="User directory" className="ct-table w-full text-left text-sm">
                   <thead className="bg-white/[0.03] text-xs font-semibold uppercase tracking-wider text-[#A1AAA6] border-b border-white/[0.06]">
                     <tr>
                       <th className="p-4">User</th>
@@ -248,12 +248,12 @@ export default function AdminPage() {
                             <div className="flex gap-1.5 items-center mt-1 sm:mt-0">
                               <input
                                 type="password"
-                                placeholder="Reset pwd"
+                                aria-label={`New password for ${u.username}`} autoComplete="new-password" placeholder="Reset pwd"
                                 value={resetPasswords[u.id] ?? ""}
                                 onChange={e => setResetPasswords(prev => ({ ...prev, [u.id]: e.target.value }))}
                                 className="h-7 text-xs rounded-lg border border-white/[0.1] bg-[#08090C] px-2 w-28 focus:outline-none focus:ring-1 focus:ring-emerald-400 text-white placeholder:text-white/30"
                               />
-                              <Button size="sm" variant="secondary" className="text-xs h-7 bg-white/[0.08] hover:bg-white/[0.15] text-white" disabled={resettingId === u.id} onClick={() => resetPassword(u.id)}>
+                              <Button size="sm" variant="secondary" className="text-xs h-7 bg-white/[0.08] hover:bg-white/[0.15] text-white" disabled={resettingId !== null} aria-busy={resettingId === u.id} onClick={() => resetPassword(u.id)}>
                                 <KeyRound className="w-3 h-3 mr-1 text-emerald-400" />{resettingId === u.id ? "..." : "Set"}
                               </Button>
                             </div>

@@ -16,7 +16,7 @@ import {
   Film,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import type { GeminiHealthResult, SystemServicesHealth, HealthStatus } from "../geminiHealthService";
 
 const POLLING_INTERVAL_MS = 60_000; // 60s periodic poll while tab active

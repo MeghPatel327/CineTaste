@@ -13,7 +13,7 @@ export function ErrorState({
   onRetry,
 }: ErrorStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center p-12 min-h-[300px] text-center">
+    <div role="alert" className="flex flex-col items-center justify-center p-5 sm:p-10 min-h-[300px] text-center">
       <div className="bg-destructive/10 p-4 rounded-full mb-4">
         <AlertTriangle size={32} className="text-destructive" />
       </div>

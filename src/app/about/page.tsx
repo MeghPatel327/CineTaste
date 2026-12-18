@@ -1,10 +1,11 @@
 "use client";
 
+import banner from "../../../public/images/about_banner.jpg";
+import avatar from "../../../public/branding/circle_logo.png";
 import Image from "next/image";
 import Link from "next/link";
 import { ExternalLink, Code, User } from "lucide-react";
 import { aboutConfig } from "@/config/about";
-import { Button } from "@/components/ui/Button";
 import { AppShell } from "@/components/AppShell";
 
 export default function AboutPage() {
@@ -15,12 +16,12 @@ export default function AboutPage() {
       <div className="min-h-screen bg-background text-foreground pb-20 page-enter">
         {/* Hero Section */}
         <section className="relative w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-12">
-          <div className="ct-accent-border p-8 md:p-16 flex flex-col-reverse lg:flex-row items-center gap-12 min-h-[500px]">
+          <div className="ct-accent-border p-5 sm:p-8 xl:p-12 flex flex-col-reverse lg:flex-row items-center gap-7">
             <div className="flex-1 space-y-8 z-10">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-sm font-medium">
                 <span>{app.version}</span>
               </div>
-              <h1 className="text-5xl md:text-6xl font-bold tracking-tight">
+              <h1 className="text-4xl md:text-5xl font-bold tracking-tight">
                 {app.name}
               </h1>
               <p className="text-2xl text-muted-foreground font-medium">
@@ -30,10 +31,10 @@ export default function AboutPage() {
                 {app.description}
               </p>
             </div>
-            <div className="flex-1 w-full relative min-h-[300px] z-10">
-              <div className="relative w-full h-full min-h-[300px] rounded-xl overflow-hidden shadow-2xl ring-1 ring-border">
-                <img
-                  src="/images/about_banner.jpg"
+            <div className="flex-1 w-full relative z-10">
+              <div className="relative w-full aspect-[3/2] rounded-xl overflow-hidden shadow-2xl ring-1 ring-border">
+                <Image fill sizes="(min-width:1024px) 40vw, 90vw" loading="eager"
+                  src={banner}
                   alt="CineTaste Cinematic Banner"
                   className="absolute inset-0 w-full h-full object-cover"
                 />
@@ -58,7 +59,7 @@ export default function AboutPage() {
           </section>
 
           {/* Key Features Section - Wrapped in ct-accent-border */}
-          <section className="ct-accent-border p-8 md:p-12 space-y-10">
+          <section className="ct-accent-border p-5 xl:p-10 space-y-10">
             <div className="text-center space-y-4">
               <h2 className="text-3xl font-semibold">Key Features</h2>
               <p className="text-muted-foreground">Everything you need to track and discover content.</p>
@@ -80,7 +81,7 @@ export default function AboutPage() {
           </section>
 
           {/* Recommendation Engine Flow */}
-          <section className="ct-accent-border p-8 md:p-12 text-center space-y-10">
+          <section className="ct-accent-border p-5 xl:p-10 text-center space-y-10">
             <div className="space-y-4 max-w-2xl mx-auto">
               <h2 className="text-3xl font-semibold">The Engine</h2>
               <p className="text-muted-foreground">
@@ -114,12 +115,12 @@ export default function AboutPage() {
           {/* Tech Stack & Stats Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-16 lg:gap-8">
             {/* Tech Stack - Wrapped in ct-accent-border */}
-            <section className="ct-accent-border p-8 md:p-12 space-y-8 flex flex-col">
+            <section className="ct-accent-border p-5 xl:p-10 space-y-8 flex flex-col">
               <div className="space-y-2">
                 <h2 className="text-2xl font-semibold">Technology Stack</h2>
                 <p className="text-sm text-muted-foreground">Built with modern web technologies.</p>
               </div>
-              <div className="grid grid-cols-2 gap-4 flex-1">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-4 flex-1">
                 {techStack.map((tech, index) => {
                   const Icon = tech.icon;
                   return (
@@ -140,12 +141,12 @@ export default function AboutPage() {
             </section>
 
             {/* Project Stats - Wrapped in ct-accent-border */}
-            <section className="ct-accent-border p-8 md:p-12 space-y-8 flex flex-col">
+            <section className="ct-accent-border p-5 xl:p-10 space-y-8 flex flex-col">
               <div className="space-y-2">
                 <h2 className="text-2xl font-semibold">Project Statistics</h2>
                 <p className="text-sm text-muted-foreground">By the numbers.</p>
               </div>
-              <div className="grid grid-cols-2 gap-4 flex-1">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-4 flex-1">
                 {stats.map((stat, index) => (
                   <div key={index} className="ct-stagger-item bg-card p-4 rounded-xl border border-border shadow-sm flex flex-col items-center justify-center text-center group hover:border-primary/50 transition-colors" style={{ animationDelay: `${index * 50}ms` }}>
                     <p className="text-xs text-muted-foreground font-medium uppercase tracking-wider mb-1 opacity-80">{stat.label}</p>
@@ -157,14 +158,14 @@ export default function AboutPage() {
           </div>
 
           {/* Developer & Acknowledgements Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-16 lg:gap-8">
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-10 lg:gap-8">
             {/* Developer Profile - Wrapped in ct-accent-border */}
-            <section className="ct-accent-border p-8 md:p-12 space-y-6">
+            <section className="ct-accent-border p-5 xl:p-10 space-y-6">
               <h2 className="text-2xl font-semibold">Developer</h2>
               <div className="flex flex-col md:flex-row gap-6 items-start md:items-center">
                 {developer.avatarUrl ? (
                   <div className="relative w-24 h-24 shrink-0 rounded-full overflow-hidden border-2 border-primary/20 shadow-md">
-                    <Image src={developer.avatarUrl} alt={developer.name} fill className="object-cover" />
+                    <Image sizes="96px" src={developer.avatarUrl === "/branding/circle_logo.png" ? avatar : developer.avatarUrl} alt={developer.name} fill className="object-cover" />
                   </div>
                 ) : (
                   <div className="w-24 h-24 shrink-0 rounded-full bg-secondary flex items-center justify-center border-2 border-border shadow-md">
@@ -177,24 +178,16 @@ export default function AboutPage() {
                   <p className="text-muted-foreground text-sm leading-relaxed mb-6">
                     {developer.bio}
                   </p>
-                  <div className="flex gap-4">
-                    <Link href={developer.github} target="_blank" rel="noopener noreferrer">
-                      <Button variant="outline" size="sm" className="gap-2 hover:bg-primary hover:text-primary-foreground hover:border-primary transition-colors">
-                        <Code className="w-4 h-4" /> GitHub
-                      </Button>
-                    </Link>
-                    <Link href={developer.linkedin} target="_blank" rel="noopener noreferrer">
-                      <Button variant="outline" size="sm" className="gap-2 hover:bg-primary hover:text-primary-foreground hover:border-primary transition-colors">
-                        <User className="w-4 h-4" /> LinkedIn
-                      </Button>
-                    </Link>
+                  <div className="flex flex-wrap gap-3">
+                    <Link href={developer.github} target="_blank" rel="noopener noreferrer" className="ct-link"><Code className="w-4 h-4" /> GitHub</Link>
+                    <Link href={developer.linkedin} target="_blank" rel="noopener noreferrer" className="ct-link"><User className="w-4 h-4" /> LinkedIn</Link>
                   </div>
                 </div>
               </div>
             </section>
 
             {/* Acknowledgements - Wrapped in ct-accent-border */}
-            <section className="ct-accent-border p-8 md:p-12 space-y-6">
+            <section className="ct-accent-border p-5 xl:p-10 space-y-6">
               <h2 className="text-2xl font-semibold">Acknowledgements</h2>
               <div className="space-y-5">
                 {acknowledgements.map((ack, index) => (

@@ -1,5 +1,6 @@
 "use client";
 
+import { Modal } from "./ui/Modal";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -13,10 +14,10 @@ import {
   Shield,
   User,
   Info,
-  Menu,
-  X,
-  ChevronLeft,
-  ChevronRight,
+  Menu, Sparkles,
+
+
+  ChevronRight, ChevronLeft,
   LogOut,
 } from "lucide-react";
 import { useState, useEffect } from "react";
@@ -46,23 +47,16 @@ export function Sidebar({ isAdmin }: SidebarProps) {
   const router = useRouter();
   const { state, dispatch } = useAppStore();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const isCollapsed = state.sidebarCollapsed;
-  const [mounted, setMounted] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const isCollapsed = compact || state.sidebarCollapsed;
 
   useEffect(() => {
-    setMounted(true);
+    const media = matchMedia("(min-width:768px) and (max-width:1023px)");
+    const update = () => setCompact(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
-
-  useEffect(() => {
-    const updateSidebarWidth = () => {
-      const isDesktop = window.innerWidth >= 768;
-      const width = isDesktop ? (isCollapsed ? "5rem" : "16rem") : "0px";
-      document.documentElement.style.setProperty("--sidebar-width", width);
-    };
-    updateSidebarWidth();
-    window.addEventListener("resize", updateSidebarWidth);
-    return () => window.removeEventListener("resize", updateSidebarWidth);
-  }, [isCollapsed]);
 
   const toggleCollapse = () => {
     const next = !isCollapsed;
@@ -147,13 +141,14 @@ export function Sidebar({ isAdmin }: SidebarProps) {
         <button
           onClick={toggleCollapse}
           className={cn(
-            "absolute top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-[#121619] border border-white/[0.1] text-[#A1AAA6] hover:text-[#F5F7F6] hover:border-emerald-500/40 hover:bg-emerald-500/10 transition-all z-20 shadow-lg",
-            isCollapsed ? "-right-3" : "right-3"
+            "hidden lg:block absolute top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-[#121619] border border-white/[0.1] text-[#A1AAA6] hover:text-[#F5F7F6] hover:border-emerald-500/40 hover:bg-emerald-500/10 transition-all z-20 shadow-lg",
+            isCollapsed ? "lg:-right-3" : "right-3"
           )}
           title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
-          {isCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronLeft className="w-3.5 h-3.5" />}
+          <ChevronRight className={cn("size-4 transition-opacity", !isCollapsed && "opacity-0")} />
+          <ChevronLeft className={cn("absolute inset-0 m-auto size-4 transition-opacity", isCollapsed && "opacity-0")} />
         </button>
       </div>
 
@@ -164,7 +159,7 @@ export function Sidebar({ isAdmin }: SidebarProps) {
           return (
             <div key={item.href} className="relative group/nav flex justify-center">
               <Link
-                href={item.href}
+                href={item.href} aria-current={active ? "page" : undefined} title={item.label}
                 className={cn(
                   "flex items-center rounded-xl text-sm font-medium transition-all duration-200 overflow-hidden",
                   isCollapsed ? "w-11 h-11 justify-center" : "w-full px-3.5 py-2.5 gap-3",
@@ -199,13 +194,18 @@ export function Sidebar({ isAdmin }: SidebarProps) {
           );
         })}
 
+        <button type="button" aria-haspopup="dialog" title="Ask CineTaste AI" aria-label="Ask CineTaste AI"
+          onClick={() => window.dispatchEvent(new Event("ct-open-chat"))}
+          className={cn("flex items-center h-11 rounded-xl gap-3 text-sm font-semibold bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20", isCollapsed ? "w-11 justify-center mx-auto" : "w-full px-3.5")}>
+          <Sparkles size={18}/>{!isCollapsed && "CineTaste AI"}
+        </button>
         {/* Admin Link (Authorized only) */}
         {isAdmin && (
           <>
             <div className="my-3 border-t border-white/[0.06]" />
             <div className="relative group/nav flex justify-center">
               <Link
-                href="/admin"
+                href="/admin" aria-current={isActive("/admin") ? "page" : undefined} title="Admin"
                 className={cn(
                   "flex items-center rounded-xl text-sm font-medium transition-all duration-200 overflow-hidden",
                   isCollapsed ? "w-11 h-11 justify-center" : "w-full px-3.5 py-2.5 gap-3",
@@ -246,7 +246,7 @@ export function Sidebar({ isAdmin }: SidebarProps) {
           return (
             <div key={item.href} className="relative group/nav flex justify-center">
               <Link
-                href={item.href}
+                href={item.href} aria-current={active ? "page" : undefined} title={item.label}
                 className={cn(
                   "flex items-center rounded-xl text-sm font-medium transition-all duration-200 overflow-hidden",
                   isCollapsed ? "w-11 h-11 justify-center" : "w-full px-3.5 py-2.5 gap-3",
@@ -310,144 +310,33 @@ export function Sidebar({ isAdmin }: SidebarProps) {
 
   return (
     <>
-      {/* ── Mobile Top Header (Fixed Glass Bar) ── */}
-      <header className="md:hidden fixed top-0 left-0 right-0 h-14 bg-[#08090C]/85 backdrop-blur-md border-b border-white/[0.07] z-40 px-4 flex items-center justify-between">
-        <Link href="/dashboard" className="flex items-center">
-          <BrandLogo variant="full" className="w-28" />
-        </Link>
-        <button
-          onClick={() => setMobileDrawerOpen(true)}
-          className="p-2 text-[#A1AAA6] hover:text-[#F5F7F6] rounded-lg hover:bg-white/[0.06] transition-colors"
-          aria-label="Open menu"
-        >
-          <Menu className="w-5 h-5" />
+      <nav aria-label="Primary" className="ct-bottom md:hidden">
+        {[mainNavItems[0],mainNavItems[5],mainNavItems[4]].map(({href,label,icon:Icon}) => (
+          <Link key={href} href={href} aria-current={isActive(href) ? "page" : undefined}>
+            <Icon size={20}/>{label}
+          </Link>
+        ))}
+        <button onClick={() => window.dispatchEvent(new Event("ct-open-chat"))} aria-haspopup="dialog"><Sparkles size={20}/>AI chat</button>
+        <button data-active={["/movies","/anime","/series","/profile","/about","/admin"].includes(pathname)} onClick={() => setMobileDrawerOpen(true)} aria-expanded={mobileDrawerOpen} aria-haspopup="dialog">
+          <Menu size={20}/>More
         </button>
-      </header>
-
-      {/* ── Mobile Bottom Navigation Bar (6 Primary Items Cinema Dock) ── */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-[#0D1013]/90 backdrop-blur-xl border-t border-white/[0.08] z-40 px-1 flex items-center justify-around shadow-[0_-8px_30px_rgba(0,0,0,0.5)]">
-        {mainNavItems.map((item) => {
-          const active = isActive(item.href);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={cn(
-                "flex flex-col items-center justify-center flex-1 h-full py-1 text-[10px] font-medium transition-colors",
-                active ? "text-emerald-400" : "text-[#A1AAA6] hover:text-[#F5F7F6]"
-              )}
-            >
-              <item.icon className={cn("w-4.5 h-4.5 mb-0.5", active ? "text-emerald-400" : "text-[#A1AAA6]")} />
-              <span className="truncate max-w-[50px]">{item.label}</span>
-            </Link>
-          );
-        })}
       </nav>
-
-      {/* ── Mobile Slide-out Drawer ── */}
-      {mobileDrawerOpen && (
-        <div
-          className="fixed inset-0 z-[200] bg-black/70 backdrop-blur-sm md:hidden animate-fade-in"
-          onClick={() => setMobileDrawerOpen(false)}
-        />
-      )}
+      <Modal title="More" maxWidth="max-w-md" sheet isOpen={mobileDrawerOpen} onClose={() => setMobileDrawerOpen(false)}>
+        <nav className="grid grid-cols-2 gap-2" aria-label="More destinations">
+          {[mainNavItems[1], mainNavItems[2], mainNavItems[3], ...bottomNavItems, ...(isAdmin ? [{href:"/admin", label:"Admin", icon:Shield}] : [])].map(({href,label,icon:Icon}) => (
+            <Link key={href} href={href} onClick={() => setMobileDrawerOpen(false)} aria-current={isActive(href) ? "page" : undefined}
+              className="flex gap-3 items-center bg-secondary rounded-xl p-4 aria-[current=page]:text-primary">
+              <Icon size={18}/>{label}
+            </Link>
+          ))}
+        </nav>
+        <button onClick={handleLogout} className="mt-5 flex gap-2 items-center text-muted-foreground"><LogOut size={18}/>Sign out</button>
+      </Modal>
 
       <aside
         className={cn(
-          "fixed top-0 right-0 z-[200] h-full w-72 bg-[#0D1013] border-l border-white/[0.08] shadow-2xl transform transition-transform duration-300 md:hidden flex flex-col p-5",
-          mobileDrawerOpen ? "translate-x-0" : "translate-x-full"
-        )}
-      >
-        <div className="flex items-center justify-between pb-4 border-b border-white/[0.07]">
-          <BrandLogo variant="full" className="w-32" />
-          <button
-            onClick={() => setMobileDrawerOpen(false)}
-            className="p-1.5 text-[#A1AAA6] hover:text-[#F5F7F6] rounded-lg hover:bg-white/[0.06]"
-            aria-label="Close menu"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="flex-1 py-4 space-y-1.5 overflow-y-auto">
-          {mainNavItems.map((item) => {
-            const active = isActive(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileDrawerOpen(false)}
-                className={cn(
-                  "flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors",
-                  active
-                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                    : "text-[#A1AAA6] hover:text-[#F5F7F6] hover:bg-white/[0.04]"
-                )}
-              >
-                <item.icon className="w-5 h-5" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
-
-          <div className="my-3 border-t border-white/[0.07]" />
-
-          {bottomNavItems.map((item) => {
-            const active = isActive(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileDrawerOpen(false)}
-                className={cn(
-                  "flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors",
-                  active
-                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                    : "text-[#A1AAA6] hover:text-[#F5F7F6] hover:bg-white/[0.04]"
-                )}
-              >
-                <item.icon className="w-5 h-5" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
-
-          {isAdmin && (
-            <>
-              <div className="my-3 border-t border-white/[0.07]" />
-              <Link
-                href="/admin"
-                onClick={() => setMobileDrawerOpen(false)}
-                className={cn(
-                  "flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors",
-                  isActive("/admin")
-                    ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                    : "text-[#A1AAA6] hover:text-[#F5F7F6] hover:bg-white/[0.04]"
-                )}
-              >
-                <Shield className="w-5 h-5" />
-                <span>Admin Console</span>
-              </Link>
-            </>
-          )}
-        </div>
-
-        <div className="pt-4 border-t border-white/[0.07]">
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-3 w-full px-3.5 py-2.5 rounded-xl text-sm font-medium text-rose-400 hover:bg-rose-500/10 transition-colors"
-          >
-            <LogOut className="w-5 h-5" />
-            <span>Sign Out</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* ── Desktop Sidebar ── */}
-      <aside
-        className={cn(
-          "hidden md:flex md:flex-col md:shrink-0 h-screen sticky top-0 bg-[#0D1013]/90 backdrop-blur-xl border-r border-white/[0.07] transition-[width] duration-300 ease-in-out z-30",
-          mounted && isCollapsed ? "md:w-20" : "md:w-64"
+          "ct-sidebar hidden md:flex md:flex-col md:shrink-0 h-dvh sticky top-0 bg-[#0D1013]/90 backdrop-blur-xl border-r border-white/[0.07] transition-[width] duration-300 ease-in-out z-30",
+          isCollapsed ? "md:w-20" : "md:w-64"
         )}
       >
         {desktopNav}

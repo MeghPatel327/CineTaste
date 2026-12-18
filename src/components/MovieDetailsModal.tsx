@@ -7,7 +7,8 @@ import { ErrorState } from "./ui/ErrorState";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Skeleton } from "./ui/Skeleton";
-import { toast } from "sonner";
+import { Poster } from "./ui/Poster";
+import { toast } from "@/components/ui/Notifications";
 import { Star, Clock, Calendar, Globe, ExternalLink, Plus, Edit, Play, Trash2, ChevronUp, ChevronDown } from "lucide-react";
 import type { getMovieDetailsWithLibraryContext } from "@/features/movies/movieService";
 import type { MovieRow } from "@/features/movies/movieRepository";
@@ -25,11 +26,12 @@ interface MovieDetailsModalProps {
   tmdbId: number;
   type?: "movie" | "series";
   onUpdated?: () => void;
+  onRemoved?: (id:number) => void;
   onRankChanged?: (movedId: number, movedNewRank: number | null, swappedId: number, swappedNewRank: number | null) => void;
   onNavigate?: (tmdbId: number, type?: "movie" | "series") => void;
 }
 
-export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onUpdated, onRankChanged, onNavigate }: MovieDetailsModalProps) {
+export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onUpdated, onRemoved, onRankChanged, onNavigate }: MovieDetailsModalProps) {
   const { getPirateSites, syncAgentMutations } = useAppStore();
   const { setCurrentMovie } = useScreenContext();
   const [data, setData] = useState<MovieDetails | null>(null);
@@ -42,6 +44,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
   // Form State
   const [isAdding, setIsAdding] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [confirmation, setConfirmation] = useState({key:"", count:0});
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [movingRank, setMovingRank] = useState(false);
@@ -170,7 +173,8 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
       } else {
         const result = await res.json();
         if (res.ok) {
-          toast.success("Added to library");
+          setConfirmation(prev => ({key:`${type}_${tmdbId}`, count:prev.count+1}));
+      toast.success("Added to library", {icon:null});
           closeForm();
           detailsCache.delete(`${type}_${tmdbId}`);
           fetchDetails(`${type}_${tmdbId}`);
@@ -224,7 +228,8 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
         { toolName: "update_library_entry", status: "executed", entityId: movieId, updatedMovie },
       ]);
       onUpdated?.();
-      toast.success("Movie updated");
+      setConfirmation(prev => ({key:`${type}_${tmdbId}`, count:prev.count+1}));
+      toast.success("Movie updated", {icon:null});
     };
 
     const reconcile = async () => {
@@ -355,8 +360,9 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
       } else if (res.ok) {
         toast.success("Removed from library");
         detailsCache.delete(`${type}_${tmdbId}`);
-        if (onUpdated) onUpdated();
         onClose();
+        if (onRemoved) onRemoved(movieId);
+        else onUpdated?.();
       } else {
         toast.error("Failed to remove movie");
       }
@@ -421,6 +427,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
     } else {
       visibleTitle.current = "";
       setData(null);
+      setConfirmation({key:"",count:0});
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, tmdbId, type]);
@@ -430,14 +437,14 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
   const watchLinks = getWatchLinks(pirateSites, data?.title || "", data?.libraryData?.watch_link);
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title={data?.title || "Movie Details"} maxWidth="max-w-5xl">
+    <Modal details isOpen={isOpen} onClose={onClose} title={data?.title || "Movie Details"} maxWidth="max-w-5xl">
       {loading ? (
         /* ── Modal skeleton ── */
         <div className="flex flex-col gap-8 pb-8">
           {/* Hero skeleton */}
           <div className="rounded-xl overflow-hidden bg-secondary/30 p-6 md:p-8">
             <div className="flex flex-col md:flex-row gap-8 items-center md:items-start">
-              <Skeleton className="w-48 md:w-64 shrink-0 aspect-[2/3] rounded-lg" />
+              <div data-detail-art className="ct-detail-poster ct-shimmer"/>
               <div className="flex-1 w-full space-y-4">
                 <Skeleton className="h-9 w-3/4" />
                 <Skeleton className="h-4 w-1/2" />
@@ -488,21 +495,17 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
           <div className="relative rounded-t-xl md:rounded-xl overflow-hidden bg-black/90">
             {data.backdrop_url && (
               <div
-                className="absolute inset-0 opacity-40 bg-cover bg-center"
+                className="ct-reveal absolute inset-0 opacity-30 bg-cover bg-center"
                 style={{ backgroundImage: `url(${data.backdrop_url})` }}
               />
             )}
             <div className="relative z-10 p-6 md:p-8 flex flex-col md:flex-row gap-8 items-center md:items-start">
-              <div className="w-48 md:w-64 shrink-0">
-                {data.poster_url ? (
-                  <img src={data.poster_url} alt={data.title} className="w-full aspect-[2/3] object-cover rounded-lg ct-shadow-md poster-frame" />
-                ) : (
-                  <div className="w-full aspect-[2/3] bg-secondary rounded-lg flex items-center justify-center text-muted-foreground shadow-2xl">No Poster</div>
-                )}
+              <div data-detail-art className="ct-detail-poster">
+                <Poster key={data.poster_url} url={data.poster_url} title={data.title ?? "Poster"} eager/>
               </div>
 
-              <div className="flex-1 text-center md:text-left text-white drop-shadow-md">
-                <h2 className="text-3xl md:text-5xl font-bold mb-2">{data.title}</h2>
+              <div className="min-w-0 flex-1 w-full text-center md:text-left text-white drop-shadow-md">
+                <h2 className="text-2xl md:text-4xl font-bold mb-2">{data.title}</h2>
                 {data.original_title && data.original_title !== data.title && (
                   <p className="text-white/70 italic mb-4">{data.original_title}</p>
                 )}
@@ -532,7 +535,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                     onSubmit={isEditing ? handleEditSave : handleSave}
                     className="space-y-4 md:space-y-5 w-full max-w-md mx-auto md:mx-0"
                   >
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label htmlFor="details-watch-status" className="text-sm font-medium mb-1 block">Status</label>
                         <select
@@ -580,17 +583,17 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
 
                     {(status === "pending" || status === "watching" || status === "on_hold") && (
                       <div>
-                        <label className="text-sm font-medium mb-1 block">Personal Watch Link (Optional)</label>
-                        <Input type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} />
+                        <label htmlFor="watch-link" className="text-sm font-medium mb-1 block">Personal Watch Link (Optional)</label>
+                        <Input id="watch-link" type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} />
                       </div>
                     )}
 
                     {editError && <p role="alert" className="text-sm text-red-400">{editError}</p>}
-                    <div className="flex gap-4 pt-4">
+                    <div className="flex flex-wrap gap-4 pt-4">
                       <Button type="button" variant="outline" onClick={closeForm} disabled={saving} className="flex-1">
                         Cancel
                       </Button>
-                      <Button type="submit" className="flex-1" disabled={saving}>
+                      <Button type="submit" className="flex-1" aria-busy={saving} disabled={saving}>
                         {saving ? "Saving..." : isEditing ? "Update" : "Add to Library"}
                       </Button>
                     </div>
@@ -600,7 +603,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                     <div className="flex flex-wrap items-center justify-center md:justify-start gap-4">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium">Status:</span>
-                        <span className="px-3 py-1 rounded-full bg-primary/20 text-primary text-sm font-medium capitalize">
+                        <span key={confirmation.count} data-confirmed={confirmation.key === `${type}_${tmdbId}`} className="px-3 py-1 rounded-full bg-primary/20 text-primary text-sm font-medium capitalize">
                           {data.libraryData.status}
                         </span>
                       </div>
@@ -624,10 +627,10 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                           </Button>
                         </div>
                       )}
-                      <Button variant="outline" onClick={startEditing} className="ml-2">
+                      <Button variant="outline" disabled={removing || movingRank} onClick={startEditing} className="ml-2">
                         <Edit className="w-4 h-4 mr-2" /> Edit
                       </Button>
-                      <Button variant="destructive" onClick={handleRemove} disabled={removing} className="ml-2">
+                      <Button variant="destructive" onClick={handleRemove} aria-busy={removing} disabled={removing || movingRank} className="ml-2">
                         <Trash2 className="w-4 h-4 mr-2" /> Remove
                       </Button>
                     </div>
@@ -660,7 +663,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                             href={site.href}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-lg text-primary hover:bg-primary/20 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none transition"
+                            className="flex items-center gap-2 px-4 py-2 bg-[#081b15]/90 border border-primary/30 rounded-lg text-emerald-300 hover:bg-emerald-900 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none transition"
                           >
                             <ExternalLink className="w-4 h-4" />
                             <span className="font-medium">{site.name}</span>
@@ -700,7 +703,7 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                       {data.cast.slice(0, 10).map((actor, i) => (
                         <div key={i} className="flex flex-col items-center w-20 shrink-0">
                           {actor.profile_url ? (
-                            <img src={actor.profile_url} alt={actor.name} className="w-20 h-28 object-cover rounded-lg" />
+                            <img loading="lazy" decoding="async" src={actor.profile_url} alt={actor.name} className="w-20 h-28 object-cover rounded-lg" />
                           ) : (
                             <div className="w-20 h-28 bg-secondary rounded-lg flex items-center justify-center text-xs text-muted-foreground">No Image</div>
                           )}
@@ -743,15 +746,18 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
                   <h3 className="text-xl font-semibold mb-4">Similar Titles</h3>
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
                     {data.similar_movies.map((movie) => (
-                      <div key={movie.tmdb_id} className="group cursor-pointer" onClick={() => onNavigate?.(movie.tmdb_id, type)}>
+                      <div key={movie.tmdb_id} className="group relative">
                         <div className="relative aspect-[2/3] rounded-lg overflow-hidden bg-secondary">
                           {movie.poster_url ? (
-                            <img src={movie.poster_url} alt={movie.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
+                            <img loading="lazy" decoding="async" src={movie.poster_url} alt={movie.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center text-muted-foreground">No Poster</div>
                           )}
                         </div>
-                        <p className="mt-2 text-sm font-medium line-clamp-1">{movie.title}</p>
+                        <button className="mt-2 text-left text-sm font-medium after:absolute after:inset-0" onClick={e => {
+                          e.currentTarget.closest(".ct-dialog-body")?.scrollTo(0,0);
+                          onNavigate?.(movie.tmdb_id, type);
+                        }}>{movie.title}</button>
                         <p className="text-xs text-muted-foreground">{movie.release_year}</p>
                       </div>
                     ))}
@@ -762,15 +768,6 @@ export function MovieDetailsModal({ isOpen, onClose, tmdbId, type = "movie", onU
 
             {/* Right Column: Poster & Actions */}
             <div className="space-y-6">
-              {/* Poster (Mobile only - Hero has it on desktop) */}
-              <div className="lg:hidden">
-                {data.poster_url ? (
-                  <img src={data.poster_url} alt={data.title} className="w-full aspect-[2/3] object-cover rounded-xl ct-shadow-md" />
-                ) : (
-                  <div className="w-full aspect-[2/3] bg-secondary rounded-xl flex items-center justify-center text-muted-foreground shadow-2xl">No Poster</div>
-                )}
-              </div>
-
               {/* Quick Info */}
               <div className="bg-card border border-border rounded-xl p-6">
                 <h3 className="text-lg font-semibold mb-4">Details</h3>

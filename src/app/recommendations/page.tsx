@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { AppShell } from "@/components/AppShell";
 import { ErrorState } from "@/components/ui/ErrorState";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { LoadingState } from "@/components/ui/LoadingState";
+import { WatchRowSkeleton } from "@/components/ui/Skeleton";
+import { swipeDirection } from "@/components/ui/interaction";
+import { removeWithMotion } from "@/components/ui/removal";
+import { markPoster } from "@/components/ui/Poster";
 import { MovieRow } from "@/features/movies/movieRepository";
-import { Button } from "@/components/ui/Button";
 import { ChevronUp, ChevronDown, ListTodo, Film, ExternalLink, Calendar } from "lucide-react";
 import Link from "next/link";
 import { MovieDetailsModal } from "@/components/MovieDetailsModal";
@@ -20,6 +22,9 @@ export default function UpNextPage() {
   const [queue, setQueue] = useState<MovieRow[]>(queueCacheRef?.data ?? []);
   const [loading, setLoading] = useState(!queueCacheRef?.data);
   const [error, setError] = useState(false);
+  const touch = useRef<{x:number;y:number}|null>(null);
+  const [revealed,setRevealed] = useState<number|null>(null);
+  const [drag,setDrag] = useState<number|null>(null);
   const [movingId, setMovingId] = useState<number | null>(null);
   const [selectedItem, setSelectedItem] = useState<{ id: number; type: "movie" | "series" } | null>(null);
 
@@ -41,11 +46,11 @@ export default function UpNextPage() {
         setQueue(freshQueue);
       } else {
         if (!queueCacheRef?.data) setError(true);
-        toast.error("Failed to load watch queue");
+        if (queueCacheRef?.data) toast.error("Failed to load watch queue");
       }
     } catch {
       if (!queueCacheRef?.data) setError(true);
-      toast.error("Error loading watch queue");
+      if (queueCacheRef?.data) toast.error("Error loading watch queue");
     } finally {
       setLoading(false);
     }
@@ -77,6 +82,7 @@ export default function UpNextPage() {
           body: JSON.stringify({ direction: "up" }),
         });
         if (!res.ok) throw new Error("Server rejected reorder");
+        queueCacheRef={data:newQueue,fetchedAt:Date.now()};
       } catch {
         // Revert to previous order on failure
         setQueue(prevQueue);
@@ -106,6 +112,7 @@ export default function UpNextPage() {
           body: JSON.stringify({ direction: "down" }),
         });
         if (!res.ok) throw new Error("Server rejected reorder");
+        queueCacheRef={data:newQueue,fetchedAt:Date.now()};
       } catch {
         // Revert to previous order on failure
         setQueue(prevQueue);
@@ -130,16 +137,12 @@ export default function UpNextPage() {
             </p>
           </div>
 
-          <Link href="/movies">
-            <Button className="bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-semibold rounded-xl shadow-[0_4px_15px_rgba(16,185,129,0.3)]">
-              + Browse Movies
-            </Button>
-          </Link>
+          <Link href="/movies" className="ct-action">+ Browse Movies</Link>
         </div>
 
         {loading ? (
           <div className="glass-panel p-8 rounded-2xl">
-            <LoadingState message="Loading your queue..." />
+            <div role="status" aria-label="Loading queue" className="space-y-3">{Array.from({length:5},(_,i)=><WatchRowSkeleton key={i}/>)}</div>
           </div>
         ) : error && queue.length === 0 ? (
           <ErrorState
@@ -153,11 +156,7 @@ export default function UpNextPage() {
               title="Queue is Empty"
               description="You do not have any pending movies queued. Discover titles to build your watchlist!"
               action={
-                <Link href="/movies">
-                  <Button className="bg-emerald-500 hover:bg-emerald-400 text-[#08090C] font-semibold rounded-xl">
-                    Browse Movies
-                  </Button>
-                </Link>
+                <Link href="/movies" className="ct-action">Browse Movies</Link>
               }
             />
           </div>
@@ -165,40 +164,60 @@ export default function UpNextPage() {
           <div className="glass-panel p-4 sm:p-5 rounded-2xl space-y-3">
             {queue.map((movie, index) => (
               <div
-                key={movie.id}
-                onClick={() =>
-                  setSelectedItem({
-                    id: movie.tmdb_id,
-                    type: (movie.type as any) || "movie",
-                  })
-                }
+                key={movie.id} data-entry={movie.id} data-title={movie.movie_name}
+                data-lift={drag===index} data-drop={drag!==null && Math.abs(drag-index)===1}
+                onDragOver={e => { if(drag!==null && Math.abs(drag-index)===1) e.preventDefault(); }}
+                onDrop={e => {
+                  e.preventDefault();
+                  if(drag!==null && Math.abs(drag-index)===1 && queue[drag]) {
+                    void (drag>index ? handleMoveUp : handleMoveDown)(queue[drag].id,drag);
+                  }
+                  setDrag(null);
+                }}
+                onTouchStart={e => {
+                  const point = e.touches[0];
+                  touch.current = e.touches.length === 1 ? {x:point.clientX,y:point.clientY} : null;
+                }}
+                onTouchCancel={() => {touch.current=null;}}
+                onTouchEnd={e => {
+                  const point=e.changedTouches[0];
+                  if (!touch.current) return;
+                  const side=swipeDirection(touch.current.x,touch.current.y,point.clientX,point.clientY,innerWidth);
+                  touch.current=null;
+                  if(side) setRevealed(side==="left"?movie.id:null);
+                }}
                 className={cn(
-                  "group relative flex items-center gap-4 p-3.5 sm:p-4 rounded-xl border border-white/[0.06] bg-[#0D1013]/70 hover:bg-[#161B1F] hover:border-emerald-500/40 transition-all duration-200 cursor-pointer shadow-sm hover:shadow-lg",
+                  "ct-queue group relative flex flex-wrap items-center gap-4 p-3.5 sm:p-4 rounded-xl border border-white/[0.06] bg-[#0D1013]/70 hover:bg-[#161B1F] hover:border-emerald-500/40 transition-all duration-200 cursor-pointer shadow-sm hover:shadow-lg",
                   movingId === movie.id ? "opacity-60 pointer-events-none" : ""
                 )}
               >
                 {/* Position Badge */}
-                <div className="flex-shrink-0 w-11 h-11 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl flex items-center justify-center font-heading font-extrabold text-base">
+                <div draggable={movingId===null} title="Drag one position up or down"
+                  onDragStart={e=>{e.dataTransfer.setData("text/plain",String(index));setDrag(index);}}
+                  onDragEnd={()=>setDrag(null)} className="relative z-10 cursor-grab flex-shrink-0 w-11 h-11 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl flex items-center justify-center font-heading font-extrabold text-base">
                   #{index + 1}
                 </div>
 
                 {/* Poster */}
                 {movie.poster_url ? (
                   <img
-                    src={movie.poster_url}
+                    loading="lazy" decoding="async" draggable={false} src={movie.poster_url}
                     alt={movie.movie_name}
-                    className="w-12 h-16 sm:w-14 sm:h-20 object-cover rounded-xl shadow-md flex-shrink-0 group-hover:scale-105 transition-transform duration-200"
+                    className="w-12 aspect-[2/3] sm:w-14 object-cover rounded-xl shadow-md flex-shrink-0 group-hover:scale-105 transition-transform duration-200"
                   />
                 ) : (
-                  <div className="w-12 h-16 sm:w-14 sm:h-20 bg-[#121619] rounded-xl flex items-center justify-center flex-shrink-0">
+                  <div className="w-12 aspect-[2/3] sm:w-14 bg-[#121619] rounded-xl flex items-center justify-center flex-shrink-0">
                     <Film className="w-5 h-5 text-[#A1AAA6]" />
                   </div>
                 )}
 
                 {/* Movie Info */}
                 <div className="flex-1 min-w-0 space-y-1">
-                  <h3 className="font-heading font-bold text-base text-[#F5F7F6] truncate group-hover:text-emerald-300 transition-colors">
-                    {movie.movie_name}
+                  <h3 className="font-heading font-bold text-base text-[#F5F7F6] group-hover:text-emerald-300 transition-colors">
+                    <button className="text-left after:absolute after:inset-0" onClick={e=>{
+                      markPoster(e.currentTarget);
+                      setSelectedItem({id:movie.tmdb_id,type:movie.type || "movie"});
+                    }}>{movie.movie_name}</button>
                   </h3>
                   <div className="flex items-center gap-2.5 flex-wrap text-xs text-[#A1AAA6]">
                     {movie.type && (
@@ -216,6 +235,8 @@ export default function UpNextPage() {
                   </div>
                 </div>
 
+                <button className="ct-queue-edit" aria-expanded={revealed===movie.id}
+                  onClick={() => setRevealed(revealed===movie.id ? null : movie.id)}>Edit</button>
                 {/* Watch Link */}
                 {movie.watch_link && (
                   <a
@@ -223,17 +244,17 @@ export default function UpNextPage() {
                     target="_blank"
                     rel="noopener noreferrer"
                     onClick={(e) => e.stopPropagation()}
-                    className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-3 py-1.5 rounded-lg flex-shrink-0 transition-colors"
+                    className="relative inline-flex items-center gap-1 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-3 py-1.5 rounded-lg flex-shrink-0 transition-colors"
                   >
                     Watch Stream <ExternalLink className="w-3 h-3" />
                   </a>
                 )}
 
                 {/* Move Up/Down Controls */}
-                <div className="flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                <div className="ct-order relative flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                   <button
                     onClick={() => handleMoveUp(movie.id, index)}
-                    disabled={index === 0 || movingId === movie.id}
+                    disabled={index === 0 || movingId !== null}
                     className="p-2 rounded-lg bg-white/[0.04] hover:bg-emerald-500/20 text-[#A1AAA6] hover:text-emerald-300 disabled:opacity-30 disabled:pointer-events-none transition-colors border border-white/[0.06]"
                     title="Move up in queue"
                     aria-label="Move up"
@@ -242,7 +263,7 @@ export default function UpNextPage() {
                   </button>
                   <button
                     onClick={() => handleMoveDown(movie.id, index)}
-                    disabled={index === queue.length - 1 || movingId === movie.id}
+                    disabled={index === queue.length - 1 || movingId !== null}
                     className="p-2 rounded-lg bg-white/[0.04] hover:bg-emerald-500/20 text-[#A1AAA6] hover:text-emerald-300 disabled:opacity-30 disabled:pointer-events-none transition-colors border border-white/[0.06]"
                     title="Move down in queue"
                     aria-label="Move down"
@@ -250,6 +271,11 @@ export default function UpNextPage() {
                     <ChevronDown className="w-4 h-4" />
                   </button>
                 </div>
+                {revealed===movie.id && (
+                  <Link className="ct-queue-edit" data-revealed="true" href={`/movies/edit/${movie.id}`}>
+                    Edit status, rating &amp; review
+                  </Link>
+                )}
               </div>
             ))}
           </div>
@@ -261,7 +287,12 @@ export default function UpNextPage() {
         onClose={() => setSelectedItem(null)}
         tmdbId={selectedItem?.id || 0}
         type={selectedItem?.type || "movie"}
-        onUpdated={fetchQueue}
+        onRemoved={id=>{
+          if (queueCacheRef) queueCacheRef={...queueCacheRef,data:queueCacheRef.data.filter(item=>item.id!==id)};
+          removeWithMotion(()=>setQueue(prev=>prev.filter(item=>item.id!==id)));
+          void fetchQueue(true);
+        }}
+        onUpdated={()=>void fetchQueue(true)}
         onNavigate={(id, type) => setSelectedItem({ id, type: type || "movie" })}
       />
     </AppShell>

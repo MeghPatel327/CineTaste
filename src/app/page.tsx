@@ -1,28 +1,44 @@
 import Link from "next/link";
-import { Button } from "@/components/ui/Button";
-import { Film } from "lucide-react";
+import { ArrowRight, Clapperboard, Library, Sparkles } from "lucide-react";
+import { CinemaFrame } from "@/components/CinemaFrame";
 
 export default function Home() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-background p-4 text-center">
-      <div className="bg-primary/10 p-4 rounded-full mb-6">
-        <Film className="w-12 h-12 text-primary" />
+    <CinemaFrame>
+      <div className="ct-intro">
+        <p className="ct-kicker">Movies · Series · Anime</p>
+        <h1>
+          Your taste.
+          <br />
+          <em>Your cinema.</em>
+        </h1>
+        <p className="text-muted-foreground max-w-md leading-relaxed text-lg">
+          Keep track of what you watch, rate each title and find your next
+          favorite with recommendations that learn from you.
+        </p>
+        <div className="flex gap-3 flex-wrap">
+          <Link className="ct-action" href="/register">
+            Create account <ArrowRight size={18} />
+          </Link>
+          <Link className="ct-action ct-outline" href="/login">
+            Sign in
+          </Link>
+        </div>
       </div>
-      <h1 className="text-4xl md:text-6xl font-bold tracking-tight mb-4">
-        CineTaste
-      </h1>
-      <p className="text-xl text-muted-foreground mb-8 max-w-lg">
-        A Personal Movie & Series Companion That Learns Your Taste. No social feeds, just deterministic recommendations tailored to you.
-      </p>
-      
-      <div className="flex gap-4">
-        <Link href="/login">
-          <Button size="lg">Sign In</Button>
-        </Link>
-        <Link href="/register">
-          <Button variant="outline" size="lg">Create Account</Button>
-        </Link>
-      </div>
-    </div>
+      <ul className="ct-benefits">
+        <li>
+          <Library />
+          Personal library
+        </li>
+        <li>
+          <Clapperboard />
+          Watch queue
+        </li>
+        <li>
+          <Sparkles />
+          Taste DNA
+        </li>
+      </ul>
+    </CinemaFrame>
   );
 }

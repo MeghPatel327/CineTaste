@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter, useParams } from "next/navigation";
-import { toast } from "sonner";
+import { toast } from "@/components/ui/Notifications";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { AppShell } from "@/components/AppShell";
@@ -121,11 +121,11 @@ export default function EditMoviePage() {
           <ErrorState title="Not Found" message="Could not load the movie details." onRetry={fetchMovie} />
         ) : (
           <div className="bg-card p-6 rounded-lg border border-border flex flex-col md:flex-row gap-8">
-            <div className="w-full md:w-1/3 shrink-0">
+            <div className="w-40 mx-auto md:w-1/3 shrink-0">
               {movie.poster_url ? (
-                <img src={movie.poster_url} alt="Poster" className="w-full rounded-lg shadow-lg" />
+                <img src={movie.poster_url} alt="Poster" className="w-full aspect-[2/3] object-cover rounded-lg shadow-lg" />
               ) : (
-                <div className="w-full h-96 bg-secondary flex items-center justify-center rounded-lg shadow-lg">No Image</div>
+                <div className="w-full aspect-[2/3] bg-secondary flex items-center justify-center rounded-lg shadow-lg">No Image</div>
               )}
             </div>
 
@@ -143,10 +143,10 @@ export default function EditMoviePage() {
               <p className="text-muted-foreground mb-6 text-sm line-clamp-3">{movie.overview}</p>
 
               <form onSubmit={handleSave} className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="text-sm font-medium mb-1 block">Status</label>
-                    <select
+                    <label htmlFor="edit-status" className="text-sm font-medium mb-1 block">Status</label>
+                    <select id="edit-status"
                       className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       value={status}
                       onChange={e => setStatus(e.target.value as any)}
@@ -160,16 +160,16 @@ export default function EditMoviePage() {
                   </div>
                   {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
                     <div>
-                      <label className="text-sm font-medium mb-1 block">Rating (0-10)</label>
-                      <Input type="number" min="0" max="10" value={rating} onChange={e => setRating(parseFloat(e.target.value) || 0)} />
+                      <label htmlFor="edit-rating" className="text-sm font-medium mb-1 block">Rating (0-10)</label>
+                      <Input id="edit-rating" type="number" min="0" max="10" value={rating} onChange={e => setRating(parseFloat(e.target.value) || 0)} />
                     </div>
                   )}
                 </div>
 
                 {(status === "completed" || status === "dropped" || status === "watching" || status === "on_hold") && (
                   <div>
-                    <label className="text-sm font-medium mb-1 block">Personal Review (Optional)</label>
-                    <textarea
+                    <label htmlFor="edit-review" className="text-sm font-medium mb-1 block">Personal Review (Optional)</label>
+                    <textarea id="edit-review"
                       rows={4}
                       placeholder="Your thoughts on this title..."
                       value={personalReview}
@@ -181,14 +181,14 @@ export default function EditMoviePage() {
 
                 {(status === "pending" || status === "watching" || status === "on_hold") && (
                   <div>
-                    <label className="text-sm font-medium mb-1 block">Personal Watch Link (Optional)</label>
-                    <Input type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} />
+                    <label htmlFor="edit-url" className="text-sm font-medium mb-1 block">Personal Watch Link (Optional)</label>
+                    <Input id="edit-url" type="url" placeholder="https://..." value={watchLink} onChange={e => setWatchLink(e.target.value)} />
                   </div>
                 )}
 
                 <div className="flex gap-4 pt-4">
                   <Button type="button" variant="outline" onClick={() => router.back()} className="flex-1">Cancel</Button>
-                  <Button type="submit" className="flex-1" disabled={saving}>
+                  <Button type="submit" className="flex-1" aria-busy={saving} disabled={saving}>
                     {saving ? "Saving..." : "Update"}
                   </Button>
                 </div>

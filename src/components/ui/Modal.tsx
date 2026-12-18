@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
-import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { Button } from "./Button";
+import { useId, useLayoutEffect, useRef } from "react";
+import { X, Sparkles } from "lucide-react";
+import { menuPosition } from "./interaction";
 import { cn } from "@/lib/utils";
 
 interface ModalProps {
@@ -12,104 +11,130 @@ interface ModalProps {
   title: string;
   children: React.ReactNode;
   maxWidth?: string;
+  sheet?: boolean;
+  anchored?: boolean;
+  details?: boolean;
 }
 
-/**
- * Base modal with animated open / close.
- *
- * Open:  backdrop fade-in + content scale 0.97 → 1
- * Close: content scale 1 → 0.97 + backdrop fade-out, then unmount
- */
-export function Modal({ isOpen, onClose, title, children, maxWidth = "max-w-2xl" }: ModalProps) {
-  // `mounted` controls whether the DOM node exists
-  const [mounted, setMounted] = useState(false);
-  // `visible` drives the CSS animation class (open vs closing)
-  const [visible, setVisible] = useState(false);
+export function Modal({
+  isOpen,
+  onClose,
+  title,
+  children,
+  maxWidth = "max-w-2xl",
+  sheet,
+  details,
+  anchored,
+}: ModalProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const label = useId();
 
-  // Open / Close
-  useEffect(() => {
-    if (isOpen) {
-      setMounted(true);
-      // Allow a paint tick so the enter animation fires
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true));
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!dialog || !isOpen) return;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    const place = () => {
+      dialog.removeAttribute("style");
+      if (!anchored || !trigger || !matchMedia("(min-width:768px)").matches)
+        return;
+      const { top, left, origin } = menuPosition(
+        trigger.getBoundingClientRect(),
+        // Measure layout size independently of the menu’s entry transform.
+        new DOMRect(0, 0, dialog.offsetWidth, dialog.offsetHeight),
+        innerWidth,
+        innerHeight,
+      );
+      Object.assign(dialog.style, {
+        top: top + "px",
+        left: left + "px",
+        margin: "0",
+        bottom: "auto",
+        right: "auto",
+        transformOrigin: origin,
       });
-    } else {
-      setVisible(false);
-      // Guaranteed safety timeout: unmount modal even if animationEnd event is swallowed
-      const timer = setTimeout(() => {
-        setMounted(false);
-      }, 250);
-      return () => clearTimeout(timer);
+    };
+    const observer = anchored ? new ResizeObserver(place) : null;
+    if (anchored) {
+      place();
+      observer?.observe(dialog);
+      window.addEventListener("resize", place);
     }
-  }, [isOpen]);
-
-  // Lock body scroll
-  useEffect(() => {
-    if (mounted) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "unset";
+    if (details) {
+      const poster = document.querySelector<HTMLImageElement>(
+        "[data-poster-origin]",
+      );
+      const target = dialog.querySelector<HTMLElement>("[data-detail-art]");
+      poster?.removeAttribute("data-poster-origin");
+      if (
+        poster &&
+        target &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        if (target.classList.contains("ct-shimmer")) {
+          target.style.backgroundImage = `url("${poster.currentSrc}")`;
+        }
+        const a = poster.getBoundingClientRect(),
+          b = target.getBoundingClientRect();
+        if (a.width && b.width && a.bottom > 0 && a.top < innerHeight) {
+          target.animate(
+            [
+              {
+                transformOrigin: "0 0",
+                transform: `translate(${a.left - b.left}px,${a.top - b.top}px) scale(${a.width / b.width})`,
+              },
+              { transformOrigin: "0 0", transform: "none" },
+            ],
+            { duration: 360, easing: "cubic-bezier(.2,.7,.2,1)" },
+          );
+        }
+      }
     }
     return () => {
-      document.body.style.overflow = "unset";
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      dialog.close();
     };
-  }, [mounted]);
+  }, [isOpen, details, anchored]);
 
-  const handleBackdropAnimationEnd = useCallback(
-    (e: React.AnimationEvent<HTMLDivElement>) => {
-      // Unmount after the backdrop's exit animation finishes
-      if (!visible && e.animationName.includes("backdropExit")) {
-        setMounted(false);
-      }
-    },
-    [visible]
-  );
-
-  if (!mounted) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center md:p-4 lg:p-6">
-      {/* Backdrop */}
-      <div
-        className={cn(
-          "absolute inset-0 bg-black/80 backdrop-blur-sm",
-          visible ? "modal-backdrop-enter" : "modal-backdrop-exit"
-        )}
-        onClick={onClose}
-        onAnimationEnd={handleBackdropAnimationEnd}
-      />
-
-      {/* Modal panel */}
-      <div
-        className={cn(
-          "relative w-full bg-card",
-          "md:border md:border-border",
-          "h-full md:h-auto rounded-none md:rounded-xl",
-          "shadow-2xl flex flex-col",
-          "max-h-[100vh] md:max-h-[90vh] overflow-hidden",
-          maxWidth,
-          visible ? "modal-enter" : "modal-exit"
-        )}
-      >
-        <div className="flex items-center justify-between p-4 border-b border-border shrink-0">
-          <h2 className="text-xl font-bold line-clamp-1 pr-4">{title}</h2>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={onClose}
-            className="shrink-0 rounded-full h-8 w-8 p-0"
-            aria-label="Close modal"
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={label}
+      className={cn(
+        "ct-dialog",
+        maxWidth,
+        sheet && "ct-sheet",
+        anchored && "ct-menu",
+      )}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <header>
+        <h2
+          id={label}
+          className="font-heading font-bold text-lg flex-1 line-clamp-2"
+        >
+          {title}
+        </h2>
+        {details && (
+          <button
+            aria-label="Ask CineTaste AI"
+            onClick={() => window.dispatchEvent(new Event("ct-open-chat"))}
           >
-            <X className="w-5 h-5" />
-          </Button>
-        </div>
-
-        <div className="p-4 sm:p-6 overflow-y-auto">
-          {children}
-        </div>
-      </div>
-    </div>,
-    document.body
+            <Sparkles size={19} />
+          </button>
+        )}
+        <button aria-label="Close dialog" onClick={onClose}>
+          <X size={21} />
+        </button>
+      </header>
+      <div className="ct-dialog-body">{children}</div>
+    </dialog>
   );
 }
