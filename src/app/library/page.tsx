@@ -422,6 +422,13 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
       className="ct-library-card glass-panel rounded-2xl overflow-hidden group relative cursor-pointer"
       data-title={movie.movie_name}
     >
+      <button
+        type="button"
+        aria-label={movie.movie_name}
+        aria-haspopup="dialog"
+        className="absolute inset-0 z-1 rounded-2xl focus-visible:-outline-offset-4"
+        onClick={e => { markPoster(e.currentTarget); onClick(); }}
+      />
       <div className="relative aspect-[2/3] overflow-hidden bg-secondary">
         <Poster url={movie.poster_url} title={movie.movie_name}/>
       </div>
@@ -432,9 +439,7 @@ function LibraryCard({ movie, onClick }: { movie: MovieRow; onClick: () => void 
           className="font-heading font-bold text-sm text-[#F5F7F6] ct-card-title group-hover:text-emerald-300 transition-colors"
           title={movie.movie_name}
         >
-          <button className="text-left after:absolute after:inset-0" onClick={e => { markPoster(e.currentTarget); onClick(); }}>
-            {movie.movie_name}
-          </button>
+          {movie.movie_name}
         </h3>
         <div className="flex gap-2 items-center flex-wrap">
           <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${mediaBadge.className}`}>
