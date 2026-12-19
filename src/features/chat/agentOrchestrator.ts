@@ -1,3 +1,4 @@
+import { CHAT_MS as DEFAULT_MAX_DURATION_MS } from "./deadline";
 import { withBaserowDeadline } from "@/lib/baserow";
 import { randomUUID } from "crypto";
 import { geminiChat, GeminiTimeoutError, GeminiProviderError } from "@/lib/gemini";
@@ -31,7 +32,6 @@ import type {
   ToolMutationEvent,
 } from "./toolTypes";
 
-const DEFAULT_MAX_DURATION_MS = 45_000;
 
 export interface ChatMessageInput {
   role: "user" | "assistant";
@@ -243,7 +243,7 @@ export async function runAgentTurn({
   let contextLoadError: string | null = null;
   const ctxFetchStart = Date.now();
   try {
-    const [m, p, recSet] = await withBaserowDeadline(AbortSignal.timeout(Math.min(maxDurationMs, 15_000)), () => Promise.all([
+    const [m, p, recSet] = await withBaserowDeadline(signal ?? AbortSignal.timeout(maxDurationMs), () => Promise.all([
       getUserMovies(ctx.username),
       getRecommendationProfile(ctx.username),
       getActiveRecommendationSet(ctx.username).catch(() => null),
@@ -260,7 +260,7 @@ export async function runAgentTurn({
   const contextFetchMs = Date.now() - ctxFetchStart;
 
   const scopedCtx: ToolContext = {
-    ...ctx,
+    ...ctx, signal,
     turnCache: { movies: userMovies, profile: userProfile },
   };
 
@@ -351,12 +351,13 @@ BEHAVIOR & TOOL PROTOCOL (STRICT):
 
   checkpoint.pausedUntil = undefined;
   while (!checkpoint.reply && !checkpoint.pending) {
-    if (signal?.aborted || await isCancelled?.()) {
+    signal?.throwIfAborted();
+    if (await isCancelled?.()) {
       checkpoint.reply = "Task cancelled. Completed operations are listed below.";
       break;
     }
     const remainingMs = deadlineMs - Date.now();
-    if (remainingMs < (checkpoint.calls.length ? 8_000 : 4_000)) {
+    if (remainingMs <= 0) {
       timedOut = true;
       break;
     }
@@ -387,8 +388,9 @@ Continue from the next unresolved operation or report the verified results if th
         modelCalls++;
         const response = await chatFn({
           messages: conversation, temperature: 0.4, maxTokens: 4096,
-          timeoutMs: Math.min(28_000, remainingMs - 1_000), signal,
+          timeoutMs: remainingMs, signal,
         });
+        if (Date.now() >= deadlineMs) throw new GeminiTimeoutError("AI deadline exceeded");
         checkpoint.providerFailures = 0;
         checkpoint.pausedUntil = undefined;
         const batch = tryParseToolCallBatch(response);
@@ -406,7 +408,7 @@ Continue from the next unresolved operation or report the verified results if th
           checkpoint.reply = stripProviderBoilerplate(response) || "The model returned an empty reply.";
         }
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || Date.now() >= deadlineMs) throw error;
         const retryable = error instanceof GeminiTimeoutError ||
           (error instanceof GeminiProviderError && (error.statusCode === 429 || error.statusCode >= 500));
         if (!retryable || !saveCheckpoint) {
@@ -467,7 +469,7 @@ Continue from the next unresolved operation or report the verified results if th
           const idempotencyKey = toolDef.access === "write"
             ? saveCheckpoint ? `chat-operation:${hashPayload(id)}` : `chat:${turnId}:${toolDef.name}:${hashPayload(validatedArgs).slice(0, 24)}`
             : undefined;
-          const toolDeadline = AbortSignal.timeout(Math.max(1, deadlineMs - Date.now() - 3_000));
+          const toolDeadline = signal ?? AbortSignal.timeout(Math.max(1, deadlineMs - Date.now()));
           const outcome = await withBaserowDeadline(toolDeadline, () =>
             toolDef.execute(validatedArgs, scopedCtx, { idempotencyKey }),
           );

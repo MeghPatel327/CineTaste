@@ -1072,3 +1072,47 @@ html:has(dialog[open]) {
   scale: 1;
   transition: scale 1.2s linear;
 }
+
+/* Shared conversation, presented in the shell or above the launcher. */
+.ct-sidebar a[href="/ai"][aria-current] {
+  color: var(--ct-accent);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+body:has(:modal) .ct-chat-trigger { visibility: hidden; }
+.ct-chat-trigger { bottom: calc(var(--ct-nav) + var(--ct-safe) + 1rem); }
+@media (min-width: 768px) and (min-height: 541px) {
+  #cinetaste-chat-panel {
+    bottom: calc(5.25rem + var(--ct-safe));
+    height: min(42rem, var(--chat-height, 100dvh) - 6.5rem);
+    z-index: var(--ct-layer-chat);
+  }
+}
+.ct-ai-page #cinetaste-chat-panel {
+  position: relative;
+  inset: var(--chat-top, 0px) auto auto;
+  width: 100%;
+  height: calc(var(--chat-height, 100dvh) - var(--ct-nav) - env(safe-area-inset-top));
+  z-index: auto;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: radial-gradient(ellipse at 50% 0, #10312780, transparent 58%), var(--ct-bg, #090c0d);
+  padding: 0 0 var(--ct-safe);
+}
+.ct-main:has(.ct-ai-page) { padding-bottom: 0; }
+.ct-ai-page #cinetaste-chat-panel > div {
+  width: 100%;
+  padding-inline: max(1rem, (100% - 52rem) / 2);
+}
+.ct-ai-page #cinetaste-chat-panel h3 { font-size: 1.125rem; }
+.ct-ai-page .ct-messages { padding-block: 1.5rem; }
+.ct-ai-page #cinetaste-chat-panel form { padding-block: .6rem; background: #151d1c; }
+.ct-messages :is(p,div,span,a) { min-width: 0; overflow-wrap: anywhere; }
+.ct-messages table { display: block; overflow-x: auto; }
+#cinetaste-chat-panel > div:not(.ct-messages) { flex-shrink: 0; }
+@media (max-width: 480px) {
+  #cinetaste-chat-panel textarea { font-size: 16px; }
+  #cinetaste-chat-panel > div:first-child { padding: .4rem; gap: 0; }
+  #cinetaste-chat-panel > div:first-child > div { gap: .2rem; }
+  #cinetaste-chat-panel > div:first-child > div:first-child > div:first-child { display: none; }
+}

@@ -1,4 +1,4 @@
-import { baserowCreate, baserowUpdate, baserowGetAll, baserowDelete, baserowDeleteBatch, BaserowError } from "./baserow";
+import { withBaserowDeadline, baserowCreate, baserowUpdate, baserowGetAll, baserowDelete, baserowDeleteBatch, BaserowError } from "./baserow";
 import { env } from "./env";
 import { ACTION_TTL_MS } from "./actionKey";
 import { logger } from "./logger";
@@ -296,7 +296,7 @@ export async function withExclusiveReservation<T>(
     const [existing] = await baserowGetAll<IdempotencyKeyRecord>(tableId, {
       filter__key_hash__equal: hashString(`${userId}:${operation}:${key}`),
     });
-    // All callers run in functions with a hard duration of 60 seconds or less.
+    // The stale reservation interval exceeds the longest route duration (100 seconds).
     if (existing && Date.parse(existing.created_at) <= Date.now() - 120_000) {
       await baserowDelete(tableId, existing.id);
       abandoned = true;
@@ -307,7 +307,7 @@ export async function withExclusiveReservation<T>(
   try {
     return await execute(abandoned);
   } finally {
-    await baserowDelete(tableId, recordId).catch(error => {
+    await withBaserowDeadline(AbortSignal.timeout(3000), () => baserowDelete(tableId, recordId)).catch(error => {
       logger.warn({ module: "idempotency", action: "RELEASE_ERROR", error });
     });
   }

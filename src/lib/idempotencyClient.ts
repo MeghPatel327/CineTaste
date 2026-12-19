@@ -23,8 +23,8 @@ export function generateIdempotencyKey(): string {
   return crypto.randomUUID();
 }
 
-export async function getServerActionKey(scope: "chat" | "manual") {
-  const response = await fetch(`/api/action-key?scope=${scope}`, { cache: "no-store" });
+export async function getServerActionKey(scope: "chat" | "manual", signal?: AbortSignal) {
+  const response = await fetch(`/api/action-key?scope=${scope}`, { signal, cache: "no-store" });
   if (!response.ok) throw new Error("Could not start a protected action.");
   const { key } = await response.json();
   if (typeof key !== "string") throw new Error("Invalid action identity.");

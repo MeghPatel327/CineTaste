@@ -9,10 +9,14 @@ import type { AgentTurnResult, ToolMutationEvent } from "@/features/chat/toolTyp
 import { GeminiTimeoutError, GeminiProviderError } from "@/lib/gemini";
 import type { ScreenContextData } from "@/lib/screenContext";
 
-export const maxDuration = 60;
+import { CHAT_MS, remaining, TIMEOUT_MESSAGE } from "@/features/chat/deadline";
+import { withBaserowDeadline } from "@/lib/baserow";
+
+export const maxDuration = 100;
 export const dynamic = "force-dynamic";
 
 const requestSchema = z.object({
+  budgetMs: z.number().int().positive().max(CHAT_MS).optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant"]),
     content: z.string(),
@@ -25,6 +29,9 @@ const requestSchema = z.object({
 });
 
 export async function POST(request: Request) {
+  const started = Date.now();
+  let progress: AgentTurnResult | undefined;
+  let timeout: AbortSignal | undefined;
   try {
     const session = await getSession();
     if (!session?.username || !session.userId) {
@@ -33,7 +40,10 @@ export async function POST(request: Request) {
     const parsed = requestSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) return Response.json({ error: "Invalid chat request." }, { status: 400 });
     const { messages, taskKey, confirmationToken, cancelTask, screenContext } = parsed.data;
-    const ctx = { userId: session.userId, username: session.username, role: session.role };
+    const deadline = started + (parsed.data.budgetMs ?? CHAT_MS);
+    timeout = AbortSignal.timeout(remaining(deadline));
+    const signal = AbortSignal.any([timeout, request.signal]);
+    const ctx = { signal, userId: session.userId, username: session.username, role: session.role };
     const events = (messages || []).flatMap(message => message.toolExecutions || []).slice(-40) as ToolMutationEvent[];
     const verifiedHistory = events.filter(event => verifyMutation(event, session.userId));
     const input = messages?.map(({ role, content }) => ({ role, content }));
@@ -41,24 +51,28 @@ export async function POST(request: Request) {
       if (!input?.length || confirmationToken || cancelTask) {
         return Response.json({ error: "No active task is available for this request." }, { status: 400 });
       }
-      const result = await runAgentTurn({
+      const result = await withBaserowDeadline(signal, () => runAgentTurn({
         ctx, messages: input, screenContext: screenContext as ScreenContextData | undefined,
-        signal: request.signal, verifiedHistory, readOnly: true,
-      });
+        signal, maxDurationMs: remaining(deadline), verifiedHistory, readOnly: true,
+      }));
+      signal.throwIfAborted();
       return Response.json(result);
     }
-    const result: AgentTurnResult = await runTaskWindow({
+    const result: AgentTurnResult = await withBaserowDeadline(signal, () => runTaskWindow({
+      deadline, onProgress: data => { progress = { ...data, toolExecutions: data.toolExecutions.map(event => signMutation(event, ctx.userId)) }; },
       key: taskKey, messages: input, screenContext: screenContext as ScreenContextData | undefined,
       confirmationToken, cancel: cancelTask,
-    }, ctx, { verifiedHistory });
+    }, ctx, { verifiedHistory, signal }));
+    signal.throwIfAborted();
     result.toolExecutions = result.toolExecutions.map(event => signMutation(event, session.userId));
     return Response.json(result);
   } catch (error) {
-    if (error instanceof GeminiTimeoutError) {
-      return Response.json({ error: "CineTaste AI took too long to respond." }, { status: 504 });
+    if (timeout?.aborted || error instanceof GeminiTimeoutError || (error instanceof Error && error.name === "TimeoutError")) {
+      return Response.json({ error: TIMEOUT_MESSAGE, expired: true, progress }, { status: 504 });
     }
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     if (error instanceof GeminiProviderError) {
-      return Response.json({ error: "The AI provider is temporarily unavailable." }, { status: error.statusCode === 429 ? 429 : 502 });
+      return Response.json({ error: "The AI provider is temporarily unavailable." }, { status: error.statusCode === 429 ? 429 : error.statusCode < 500 ? 422 : 502 });
     }
     return handleApiError(error);
   }

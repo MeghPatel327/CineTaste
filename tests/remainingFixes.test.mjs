@@ -320,3 +320,53 @@ test("watch URL construction and stable de-duplication preserve distinct actions
   const two = { ...one, executionId: "b", summary: "Rating changed to 9." };
   assert.deepEqual(getVisibleToolBadges("Rating changed to 8.", [one, two, two]), [two]);
 });
+
+for (const latency of [500, 8100, 31000, 61000, 89999, 90001]) {
+  test(`model completion at ${latency} ms respects the logical deadline`, async t => {
+    const db = fixture(t);
+    const key = issueActionKey(ctx.userId, "chat");
+    const task = runTaskWindow({ key, messages: messages("Recommend a film"), deadline: start + 90000 }, ctx, {
+      chatFn: async ({ timeoutMs }) => {
+        assert.equal(timeoutMs, 90000);
+        db.advance(latency);
+        return "Try Arrival.";
+      },
+    });
+    if (latency >= 90000) await assert.rejects(task, /deadline exceeded/);
+    else assert.equal((await task).reply, "Try Arrival.");
+  });
+}
+
+test("retry uses the same budget including task backoff", async t => {
+  const db = fixture(t);
+  const key = issueActionKey(ctx.userId, "chat");
+  const request = { key, deadline: start + 90000, messages: messages("Suggest one film") };
+  const result = await runTaskWindow(request, ctx, { chatFn: async () => {
+    db.advance(60000);
+    throw new GeminiProviderError(503, "busy");
+  } });
+  db.advance(result.task.retryAfterMs);
+  await runTaskWindow(request, ctx, { chatFn: async ({timeoutMs}) => {
+    assert.equal(timeoutMs, 28000);
+    return "Arrival";
+  } });
+});
+
+test("a verified write survives final model timeout and same-key resume", async t => {
+  const db = fixture(t);
+  const key = issueActionKey(ctx.userId, "chat");
+  let progress;
+  let calls = 0;
+  await assert.rejects(runTaskWindow({
+    key, deadline: start + 90000, messages: messages("Add Chhello Divas"),
+    onProgress: data => { progress = data; },
+  }, ctx, { chatFn: async () => {
+    if (!calls++) return batch(call("1", "add_to_library", { tmdbId: 777, mediaType: "movie" }));
+    db.advance(90001);
+    return "Too late";
+  } }), /deadline exceeded/);
+  assert.equal(progress.toolExecutions[0].status, "executed");
+  const done = await runTaskWindow({ key }, ctx, { chatFn: async () => "Done" });
+  assert.equal(done.toolExecutions.length, 1);
+  assert.equal(db.movies.size, 1);
+});

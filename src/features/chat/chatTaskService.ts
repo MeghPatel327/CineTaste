@@ -6,6 +6,7 @@ import { cancelPendingAction, executeConfirmedAction, newAgentCheckpoint, runAge
 import type { AgentCheckpoint, AgentOrchestratorOptions, ChatMessageInput } from "./agentOrchestrator";
 import type { AgentTurnResult, ToolContext } from "./toolTypes";
 import type { ScreenContextData } from "@/lib/screenContext";
+import { remaining } from "./deadline";
 import { ApiError } from "@/lib/ApiError";
 
 interface TaskRow {
@@ -24,6 +25,8 @@ interface TaskState {
 }
 
 interface TaskRequest {
+  deadline?: number;
+  onProgress?: (result: AgentTurnResult) => void;
   key: string;
   messages?: ChatMessageInput[];
   screenContext?: ScreenContextData;
@@ -68,7 +71,7 @@ function summarize(request: TaskRequest, agent: AgentCheckpoint, cancelled: bool
 export async function runTaskWindow(
   request: TaskRequest,
   ctx: ToolContext,
-  dependencies: Pick<AgentOrchestratorOptions, "chatFn" | "maxDurationMs" | "verifiedHistory"> = {},
+  dependencies: Pick<AgentOrchestratorOptions, "chatFn" | "signal" | "maxDurationMs" | "verifiedHistory"> = {},
 ): Promise<AgentTurnResult> {
   const { expiresAt } = validateActionKey(request.key, ctx.userId, "chat");
   const table = env.BASEROW_CHAT_TASKS_TABLE_ID;
@@ -126,7 +129,9 @@ export async function runTaskWindow(
       const rowId = row.id;
       const state = JSON.parse(row.checkpoint) as TaskState;
       const { agent } = state;
-      const save = async () => { await baserowUpdate(table, rowId, { checkpoint: JSON.stringify(state) }); };
+      const report = () => request.onProgress?.(summarize(request, agent, false));
+      report();
+      const save = async () => { report(); await baserowUpdate(table, rowId, { checkpoint: JSON.stringify(state) }); };
       const isCancelled = async () => {
         const current = await baserowGet<TaskRow>(table, rowId);
         return !current || current.cancelled || Date.now() >= expiresAt;
@@ -160,7 +165,7 @@ export async function runTaskWindow(
       if (agent.pending || agent.reply || (agent.pausedUntil ?? 0) > Date.now()) return summarize(request, agent, false);
       await runAgentTurn({
         ctx, messages: state.messages, screenContext: state.screenContext, turnId: taskHash,
-        maxDurationMs: 38_000, ...dependencies, verifiedHistory: state.verifiedHistory,
+        ...dependencies, maxDurationMs: request.deadline ? remaining(request.deadline) : dependencies.maxDurationMs, verifiedHistory: state.verifiedHistory,
         checkpoint: agent, saveCheckpoint: save, isCancelled,
       });
       await save();

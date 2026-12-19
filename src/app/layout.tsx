@@ -40,8 +40,7 @@ export default function RootLayout({
         <ThemeProvider>
           <AppStoreProvider>
             <ScreenContextProvider>
-              {children}
-              <CineTasteChatbot />
+              <CineTasteChatbot>{children}</CineTasteChatbot>
               <Notifications />
             </ScreenContextProvider>
           </AppStoreProvider>

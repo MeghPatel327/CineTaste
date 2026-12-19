@@ -194,11 +194,10 @@ export function Sidebar({ isAdmin }: SidebarProps) {
           );
         })}
 
-        <button type="button" aria-haspopup="dialog" title="Ask CineTaste AI" aria-label="Ask CineTaste AI"
-          onClick={() => window.dispatchEvent(new Event("ct-open-chat"))}
+        <Link href="/ai" title="CineTaste AI" aria-label="CineTaste AI" aria-current={isActive("/ai") ? "page" : undefined}
           className={cn("flex items-center h-11 rounded-xl gap-3 text-sm font-semibold bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20", isCollapsed ? "w-11 justify-center mx-auto" : "w-full px-3.5")}>
           <Sparkles size={18}/>{!isCollapsed && "CineTaste AI"}
-        </button>
+        </Link>
         {/* Admin Link (Authorized only) */}
         {isAdmin && (
           <>
@@ -316,7 +315,7 @@ export function Sidebar({ isAdmin }: SidebarProps) {
             <Icon size={20}/>{label}
           </Link>
         ))}
-        <button onClick={() => window.dispatchEvent(new Event("ct-open-chat"))} aria-haspopup="dialog"><Sparkles size={20}/>AI chat</button>
+        <Link href="/ai" aria-current={isActive("/ai") ? "page" : undefined}><Sparkles size={20}/>AI chat</Link>
         <button data-active={["/movies","/anime","/series","/profile","/about","/admin"].includes(pathname)} onClick={() => setMobileDrawerOpen(true)} aria-expanded={mobileDrawerOpen} aria-haspopup="dialog">
           <Menu size={20}/>More
         </button>

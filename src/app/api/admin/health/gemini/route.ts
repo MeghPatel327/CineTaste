@@ -4,6 +4,9 @@ import { checkFullSystemHealth, checkGeminiHealth } from "@/features/admin/gemin
 import { successResponse, handleApiError, errorResponse } from "@/lib/apiResponse";
 import { getSession } from "@/lib/session";
 
+// Full health checks also probe TMDB and Baserow after the Gemini ping.
+export const maxDuration = 105;
+
 export const GET = withLogger(async (req: NextRequest) => {
   const session = await getSession();
   if (!session || session.role !== "admin") {
@@ -22,7 +25,7 @@ export const GET = withLogger(async (req: NextRequest) => {
 
     const data = await checkGeminiHealth({ force });
     return successResponse(data);
-  } catch (error: any) {
+  } catch (error) {
     return handleApiError(error);
   }
 }, "admin-gemini-health");
@@ -51,7 +54,7 @@ export const POST = withLogger(async (req: NextRequest) => {
 
     const data = await checkGeminiHealth({ force });
     return successResponse(data);
-  } catch (error: any) {
+  } catch (error) {
     return handleApiError(error);
   }
 }, "admin-gemini-health-check");

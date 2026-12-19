@@ -119,8 +119,8 @@ const searchMediaTool: ToolDefinition = {
     mediaType: z.enum(["movie", "tv", "all"]).optional().default("all"),
     limit: z.number().int().min(1).max(10).optional().default(5),
   }).strict(),
-  execute: async (args) => {
-    const results = await searchTMDB(args.query);
+  execute: async (args, ctx) => {
+    const results = await searchTMDB(args.query, ctx.signal);
     const filtered = results
       .filter((r) => args.mediaType === "all" || r.media_type === args.mediaType)
       .slice(0, args.limit)
@@ -513,7 +513,7 @@ const addToLibraryTool: ToolDefinition = {
       return { status: "failed", summary: "Missing server idempotency key", error: "MISSING_IDEMPOTENCY_KEY" };
     }
     try {
-      const tmdb = await getTMDBDetails(args.tmdbId, args.mediaType);
+      const tmdb = await getTMDBDetails(args.tmdbId, args.mediaType, undefined, ctx.signal);
       if (!tmdb) {
         return { status: "failed", summary: `TMDB ${args.mediaType} #${args.tmdbId} not found.`, error: "TMDB_NOT_FOUND" };
       }

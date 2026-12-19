@@ -2,6 +2,11 @@
 
 import { nearLatest } from "./ui/interaction";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
+import Link from "next/link";
+import { Maximize2 } from "lucide-react";
+import { ChatRequest } from "@/features/chat/chatRequest";
+import { TIMEOUT_MESSAGE, remaining, pause } from "@/features/chat/deadline";
 import { usePathname } from "next/navigation";
 import { useScreenContext } from "@/lib/screenContext";
 import { useAppStore } from "@/lib/appStore";
@@ -203,10 +208,18 @@ function FormattedSpan({ text }: { text: string }) {
   );
 }
 
-export function CineTasteChatbot() {
+const Destination = React.createContext<React.RefCallback<HTMLDivElement> | null>(null);
+
+export function ChatDestination() {
+  const mount = React.useContext(Destination);
+  return <div className="ct-ai-page" ref={mount} />;
+}
+
+export function CineTasteChatbot({ children }: { children: React.ReactNode }) {
+  const [target, mount] = useState<HTMLDivElement | null>(null);
   const pathname = usePathname() || "/";
-  const { screenContext } = useScreenContext();
-  const { state: appStoreState, getUser, syncAgentMutations } = useAppStore();
+
+  const { state: appStoreState, getUser } = useAppStore();
   const user = appStoreState.user;
   const username = user?.username || "";
 
@@ -217,7 +230,25 @@ export function CineTasteChatbot() {
     }
   }, [appStoreState.userFetched, getUser, pathname]);
 
-  const [isOpen, setIsOpen] = useState(false);
+  return <Destination.Provider value={mount}>
+    {children}
+    {username && pathname !== "/login" && pathname !== "/register" &&
+      <ChatSession key={username} username={username} pathname={pathname} target={target} />}
+  </Destination.Provider>;
+}
+
+function ChatSession({ username, pathname, target }: {
+  username: string; pathname: string; target: HTMLDivElement | null;
+}) {
+  const { syncAgentMutations } = useAppStore();
+  const { screenContext } = useScreenContext();
+  const dedicated = pathname === "/ai";
+  const [floating, setIsOpen] = useState(false);
+  const isOpen = dedicated ? !!target : floating;
+  const active = useRef<ChatRequest | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => () => { active.current?.controller.abort(); active.current = null; }, []);
+  if (dedicated && floating) setIsOpen(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -228,7 +259,6 @@ export function CineTasteChatbot() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const requestInFlightRef = useRef(false);
   const activeTaskRef = useRef<string | null>(null);
   const syncedExecutions = useRef(new Set<string>());
 
@@ -296,7 +326,15 @@ export function CineTasteChatbot() {
   useEffect(() => {
     const dialog = panel.current;
     if (!dialog || !isOpen) return;
-    dialog.showModal();
+    const overlay = !dedicated && (matchMedia("(max-width: 767px), (max-height: 540px)").matches || document.querySelector(":modal"));
+    dialog.setAttribute("aria-modal", String(!!overlay));
+    if (overlay) dialog.showModal();
+    else dialog.show();
+    const escape = (event: KeyboardEvent) => {
+      if (!dedicated && event.key === "Escape" && !document.querySelector(":modal")) setIsOpen(false);
+    };
+    document.addEventListener("keydown", escape);
+    if (!dedicated) textareaRef.current?.focus({ preventScroll: true });
     scrollToBottom();
     const viewport = window.visualViewport;
     function resize() {
@@ -311,35 +349,15 @@ export function CineTasteChatbot() {
     return () => {
       viewport?.removeEventListener("resize",resize);
       viewport?.removeEventListener("scroll",resize);
+      document.removeEventListener("keydown", escape);
       dialog.close();
+      if (!dedicated) document.getElementById("cinetaste-chat-toggle-btn")?.focus({preventScroll:true});
     };
-  }, [isOpen, scrollToBottom]);
+  }, [isOpen, dedicated, target, scrollToBottom]);
 
   useEffect(() => {
     if (isOpen && following.current) scrollToBottom();
   }, [messages,isOpen,progress,errorMessage,isLoading,scrollToBottom]);
-
-  const sendTaskRequest = async (body: object): Promise<AgentTurnResult> => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const response = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(55_000),
-          body: JSON.stringify(body),
-        });
-        if (response.ok) return await response.json();
-        if (![502, 503, 504].includes(response.status) || attempt >= 2) {
-          const data = await response.json().catch(() => ({}));
-          throw new Error(data.error || data.message || "CineTaste AI could not complete the request.");
-        }
-      } catch (error) {
-        const retryable = error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError");
-        if (!retryable || attempt >= 2) throw error;
-      }
-      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
-    }
-  };
 
   const handleClearHistory = () => {
     if (isLoading || confirmingActionId || !messages.length) return;
@@ -350,14 +368,8 @@ export function CineTasteChatbot() {
     }
   };
 
-  const handleCancelPendingRequest = async () => {
-    const key = activeTaskRef.current;
-    if (!key) return;
-    try {
-      await sendTaskRequest({ taskKey: key, cancelTask: true });
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Cancellation could not be verified.");
-    }
+  const handleCancelPendingRequest = () => {
+    active.current?.controller.abort("stopped");
   };
 
   const executeChatTurn = async (
@@ -367,46 +379,59 @@ export function CineTasteChatbot() {
     confirmationToken?: string,
     cancelTask = false,
   ) => {
-    if (requestInFlightRef.current) return;
-    requestInFlightRef.current = true;
+    if (active.current) return;
+    const request = new ChatRequest();
+    active.current = request;
+    const { controller, started, deadline, signal } = request;
+    setFailedTurn(null);
+    setElapsed(0);
+    const timer = setInterval(() => setElapsed(Math.floor((request.now() - started) / 1000)), 1000);
     setIsLoading(true);
     setErrorMessage(null);
     let snapshot = messagesToSend;
+    const sync = (data: AgentTurnResult) => {
+      if (active.current !== request) return;
+      const events = data.toolExecutions || [];
+      if (events.length) {
+        snapshot = snapshot.map(message => message.id === userMessageId ? { ...message, toolExecutions: events } : message);
+        saveMessages(snapshot);
+      }
+      const fresh = (data.toolExecutions || []).filter((event) => {
+        if (!event.executionId) return true;
+        if (syncedExecutions.current.has(event.executionId)) return false;
+        syncedExecutions.current.add(event.executionId);
+        return true;
+      });
+      if (fresh.length || (data.invalidate?.length && !data.toolExecutions?.length)) {
+        syncAgentMutations([...new Set(fresh.flatMap(event => event.invalidate))], fresh);
+      }
+    };
     try {
       const original = snapshot.find(message => message.id === userMessageId);
-      const taskKey = original?.taskKey || await getServerActionKey("chat");
+      const taskKey = original?.taskKey || await getServerActionKey("chat", signal);
+      signal.throwIfAborted();
       activeTaskRef.current = taskKey;
       if (!original?.taskKey) {
         snapshot = snapshot.map(message => message.id === userMessageId ? { ...message, taskKey } : message);
         saveMessages(snapshot);
       }
-      const sync = (data: AgentTurnResult) => {
-        const fresh = (data.toolExecutions || []).filter((event) => {
-          if (!event.executionId) return true;
-          if (syncedExecutions.current.has(event.executionId)) return false;
-          syncedExecutions.current.add(event.executionId);
-          return true;
-        });
-        if (fresh.length || (data.invalidate?.length && !data.toolExecutions?.length)) {
-          syncAgentMutations([...new Set(fresh.flatMap(event => event.invalidate))], fresh);
-        }
-      };
       const userPosition = snapshot.findIndex(message => message.id === userMessageId);
       const history = snapshot.slice(0, userPosition + 1).slice(-14).map(message => ({
         role: message.role, content: message.content, toolExecutions: message.toolExecutions?.slice(-20),
       }));
-      let data = await sendTaskRequest({
+      let data = await request.send({
         taskKey, confirmationToken, cancelTask, messages: history, screenContext,
-      });
+      }, sync);
       sync(data);
       while (data.task?.state === "running") {
         setProgress(data.task);
         if (data.task.retryAfterMs) {
-          await new Promise(resolve => setTimeout(resolve, data.task!.retryAfterMs));
+          await pause(Math.min(remaining(deadline), data.task.retryAfterMs), signal);
         }
-        data = await sendTaskRequest({ taskKey, confirmationToken, messages: history, screenContext });
+        data = await request.send({ taskKey, confirmationToken, messages: history, screenContext }, sync);
         sync(data);
       }
+      signal.throwIfAborted();
       const assistantId = `assistant_${turnId}`;
       const assistantMessage: ChatMessage = {
         id: assistantId, role: "assistant", turnId,
@@ -421,14 +446,36 @@ export function CineTasteChatbot() {
       const updated = assistantIndex < 0
         ? [...snapshot, assistantMessage]
         : snapshot.map(message => message.id === assistantId ? assistantMessage : message);
-      saveMessages(updated);
+      saveMessages(updated.map(m => m.id === userMessageId ? { ...m, toolExecutions: undefined } : m));
       setFailedTurn(null);
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to reach CineTaste AI.");
+      if (active.current !== request) return;
+      if (controller.signal.reason === "stopped") {
+        const key = activeTaskRef.current;
+        try {
+          if (key) sync(await new ChatRequest(10_000).send({ taskKey: key, cancelTask: true }, sync));
+          if (active.current !== request) return;
+          saveMessages([...snapshot, {
+            id: `stopped_${turnId}`, role: "assistant", turnId, timestamp: request.now(),
+            content: "Stopped. Changes already in progress may still finish. Check your library before repeating a change.",
+            toolExecutions: snapshot.find(m => m.id === userMessageId)?.toolExecutions,
+          }]);
+          setFailedTurn(null);
+          return;
+        } catch {
+          setErrorMessage("Stopped waiting. Cancellation could not be verified. Check your library before repeating a change.");
+          return;
+        }
+      }
+      if (controller.signal.aborted) return;
+      const verified = snapshot.find(m => m.id === userMessageId)?.toolExecutions?.map(e => e.summary).join(" ");
+      const reason = signal.aborted || request.now() >= deadline ? TIMEOUT_MESSAGE : error instanceof Error ? error.message : "Unable to reach CineTaste AI.";
+      setErrorMessage([reason, verified].filter(Boolean).join(" "));
       setFailedTurn({ turnId, userMessageId, messagesSnapshot: snapshot, confirmationToken, cancelTask });
     } finally {
+      clearInterval(timer);
+      active.current = null;
       activeTaskRef.current = null;
-      requestInFlightRef.current = false;
       setIsLoading(false);
       setProgress(undefined);
 
@@ -437,7 +484,7 @@ export function CineTasteChatbot() {
 
   const handleSendMessage = async (textToSend?: string) => {
     const rawContent = (textToSend || input).trim();
-    if (!rawContent || requestInFlightRef.current || confirmingActionId) return;
+    if (!rawContent || active.current || confirmingActionId) return;
     following.current = true;
     setInput("");
     setFailedTurn(null);
@@ -453,7 +500,7 @@ export function CineTasteChatbot() {
   };
 
   const handleConfirmation = async (messageId: string, confirmation: PendingConfirmation, cancel = false) => {
-    if (requestInFlightRef.current || confirmingActionId) return;
+    if (active.current || confirmingActionId) return;
     const turnId = messages.find(message => message.id === messageId)?.turnId;
     const original = messages.find(message => message.role === "user" && message.turnId === turnId && message.taskKey);
     if (!turnId || !original) {
@@ -480,6 +527,7 @@ export function CineTasteChatbot() {
 
   // Derive human-readable screen context label
   const screenLabel = useMemo(() => {
+    if (dedicated) return "Your CineTaste library";
     if (screenContext.currentMovie) {
       return `Viewing: "${screenContext.currentMovie.title}"`;
     }
@@ -501,36 +549,9 @@ export function CineTasteChatbot() {
     if (pn.startsWith("/about")) return "About CineTaste";
     if (pn.startsWith("/admin")) return "Admin Dashboard";
     return "CineTaste Hub";
-  }, [screenContext, pathname]);
+  }, [screenContext, pathname, dedicated]);
 
-  // Completely hide on login, register, and unauthenticated pages
-  const isAuthPage = pathname === "/login" || pathname === "/register";
-  if (isAuthPage || !user) {
-    return null;
-  }
-
-  return (
-    <>
-      {/* ── Round Floating Chatbot Trigger Button ── */}
-      {pathname === "/" && <div className="ct-chat-trigger">
-        <button
-          id="cinetaste-chat-toggle-btn"
-          onClick={() => setIsOpen((prev) => !prev)}
-          className={cn(
-            "relative group flex items-center justify-center w-14 h-14 rounded-full shadow-2xl transition-all duration-300",
-            "bg-gradient-to-tr from-emerald-600 via-teal-600 to-cyan-500 hover:from-emerald-500 hover:to-cyan-400 text-white",
-            "border border-white/20 hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-emerald-400/50",
-            isOpen && "bg-zinc-800 text-zinc-300 border-zinc-700"
-          )}
-          aria-label={isOpen ? "Close CineTaste AI Chat" : "Open CineTaste AI Chat"}
-          title={isOpen ? "Close Chat" : "Ask CineTaste AI"}
-        >
-          <X className={cn("absolute transition-all", !isOpen && "opacity-0 scale-75")}/>
-          <Sparkles className={cn("transition-all", isOpen && "opacity-0 scale-75")}/>
-        </button>
-      </div>}
-
-      {isOpen && (
+  const conversation = isOpen && (
         <dialog id="cinetaste-chat-panel" aria-label="CineTaste AI" ref={panel}
           onCancel={() => setIsOpen(false)}
           onClick={e => {if(e.target === e.currentTarget) setIsOpen(false);}}>
@@ -547,12 +568,12 @@ export function CineTasteChatbot() {
                     CineTaste AI
                   </h3>
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/20">
-                    Live
+                    {isLoading ? "Busy" : errorMessage ? "Check status" : "Ready"}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
                   <Globe className="w-3 h-3 text-cyan-400/80" />
-                  <span>Online Browsing</span>
+                  <span>Browsing unverified</span>
                 </div>
               </div>
             </div>
@@ -568,13 +589,17 @@ export function CineTasteChatbot() {
                   <Trash2 className="w-4 h-4" />
                 </button>
               )}
+              {!dedicated && <>
+              <Link href="/ai" className="grid size-11 place-items-center rounded-lg hover:bg-white/10" title="Open full page" aria-label="Open full page">
+                <Maximize2 size={16}/>
+              </Link>
               <button
                 onClick={() => setIsOpen(false)}
                 className="p-1.5 rounded-lg hover:bg-white/10 hover:text-foreground transition-colors"
                 aria-label="Close chat"
               >
                 <X className="w-4 h-4" />
-              </button>
+              </button></>}
             </div>
           </div>
 
@@ -786,11 +811,11 @@ export function CineTasteChatbot() {
                 <div className="w-6 h-6 rounded-full bg-emerald-600/30 border border-emerald-500/40 flex items-center justify-center shrink-0 text-emerald-400 mt-1">
                   <Bot className="w-3.5 h-3.5 animate-spin" />
                 </div>
-                <div className="rounded-2xl rounded-tl-sm px-4 py-3 bg-white/[0.05] border border-white/10 text-muted-foreground text-xs flex items-center gap-2">
+                <div className="flex-wrap rounded-2xl rounded-tl-sm px-4 py-3 bg-white/[0.05] border border-white/10 text-muted-foreground text-xs flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.3s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:-0.15s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
-                  <span className="ml-1 text-[11px] text-muted-foreground/80">{progress ? `${progress.completed} operations verified${progress.pending ? ` - ${progress.pending} queued` : ""}` : "Working on your request..."}</span>
+                  <span className="ml-1 text-[11px] text-muted-foreground/80">{progress ? `${progress.completed} operations verified${progress.pending ? ` - ${progress.pending} queued` : ""}` : elapsed >= 60 ? "Taking longer than usual..." : elapsed >= 10 ? "Still processing..." : "Thinking..."} {elapsed}s</span>
                   <button
                     type="button"
                     onClick={handleCancelPendingRequest}
@@ -861,7 +886,31 @@ export function CineTasteChatbot() {
             </div>
           </div>
         </dialog>
-      )}
+  );
+  if (dedicated) return target && createPortal(conversation, target);
+
+  return (
+    <>
+      {/* ── Round Floating Chatbot Trigger Button ── */}
+      {!dedicated && <div className="ct-chat-trigger">
+        <button
+          id="cinetaste-chat-toggle-btn" aria-expanded={isOpen} aria-controls={isOpen ? "cinetaste-chat-panel" : undefined}
+          onClick={() => setIsOpen((prev) => !prev)}
+          className={cn(
+            "relative group flex items-center justify-center w-14 h-14 rounded-full shadow-2xl transition-all duration-300",
+            "bg-gradient-to-tr from-emerald-600 via-teal-600 to-cyan-500 hover:from-emerald-500 hover:to-cyan-400 text-white",
+            "border border-white/20 hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-emerald-400/50",
+            isOpen && "bg-zinc-800 text-zinc-300 border-zinc-700"
+          )}
+          aria-label={isOpen ? "Close CineTaste AI Chat" : "Open CineTaste AI Chat"}
+          title={isOpen ? "Close Chat" : "Ask CineTaste AI"}
+        >
+          <X className={cn("absolute transition-all", !isOpen && "opacity-0 scale-75")}/>
+          <Sparkles className={cn("transition-all", isOpen && "opacity-0 scale-75")}/>
+        </button>
+      </div>}
+
+      {conversation}
     </>
   );
 }

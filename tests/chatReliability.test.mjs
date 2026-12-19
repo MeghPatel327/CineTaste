@@ -260,3 +260,42 @@ describe("Agent Timeout, Turn Cache, Retry Idempotency & Partial Success", () =>
     assert.equal(moviesDb.length, 1);
   });
 });
+
+const { ChatRequest } = await import("../src/features/chat/chatRequest.ts");
+
+test("a shared request keeps its task key, context and budget across view changes", async t => {
+  let now = 100;
+  t.mock.method(Date, "now", () => now);
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ reply: "ok" });
+  });
+  const floating = new ChatRequest();
+  const body = { taskKey: "fixture", screenContext: { pathname: "/library" } };
+  await floating.send(body, () => {});
+  const dedicated = floating;
+  now += 61500;
+  await dedicated.send(body, () => {});
+  assert.deepEqual(bodies, [{...body, budgetMs: 90000}, {...body, budgetMs: 28500}]);
+  now += 28500;
+  await assert.rejects(floating.send(body, () => {}), /90-second/);
+  assert.equal(bodies.length, 2);
+});
+
+test("definitive errors, cancellation and final timeout do not repeat a submission", async t => {
+  const request = new ChatRequest();
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) return Response.json({error:"Invalid input"}, {status:400});
+    return Response.json({ expired:true, error:"90-second limit", progress:{toolExecutions:[{summary:"Saved"}]} }, {status:504});
+  });
+  await assert.rejects(request.send({}, () => {}), /Invalid input/);
+  let saved;
+  await assert.rejects(request.send({}, data => { saved = data; }), /90-second/);
+  assert.equal(saved.toolExecutions[0].summary, "Saved");
+  request.controller.abort();
+  await assert.rejects(request.send({}, () => {}), {name:"AbortError"});
+  assert.equal(calls, 2);
+});

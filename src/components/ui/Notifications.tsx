@@ -35,7 +35,8 @@ function NotificationStack() {
   useEffect(() => {
     const move = () => {
       const target =
-        document.querySelector("#cinetaste-chat-panel[open]") ??
+        document.querySelector("#cinetaste-chat-panel:modal") ??
+        document.querySelector("dialog:modal") ??
         document.querySelector("dialog[open]") ??
         document.body;
       if (host.parentNode !== target) target.append(host);
@@ -61,7 +62,7 @@ function NotificationStack() {
       position="bottom-right"
       visibleToasts={3}
       offset={{ bottom: 104 }}
-      mobileOffset={{ bottom: "calc(5rem + env(safe-area-inset-bottom))" }}
+      mobileOffset={{ bottom: "calc(9rem + env(safe-area-inset-bottom))" }}
       icons={{
         success: (
           <svg

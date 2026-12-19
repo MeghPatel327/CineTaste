@@ -1,3 +1,4 @@
+import { CHAT_MS } from "@/features/chat/deadline";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logger";
 
@@ -54,7 +55,7 @@ const cache: HealthCache = {
 
 let inFlightCheck: Promise<GeminiHealthResult> | null = null;
 
-const DEFAULT_TIMEOUT_MS = 8000;
+
 const MIN_CHECK_INTERVAL_MS = 4000; // Throttle to prevent upstream hammering
 
 /**
@@ -85,7 +86,7 @@ export async function checkGeminiHealth(options?: {
 }): Promise<GeminiHealthResult> {
   const nowMs = Date.now();
   const force = options?.force ?? false;
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options?.timeoutMs ?? CHAT_MS;
 
   // Serve recent result if within throttle window and not forced
   if (!force && cache.lastResult && nowMs - cache.lastCheckedTimeMs < MIN_CHECK_INTERVAL_MS) {

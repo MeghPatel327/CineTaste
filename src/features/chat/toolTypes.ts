@@ -13,6 +13,7 @@ export type CacheInvalidationTarget =
   | "recommendations";
 
 export interface ToolContext {
+  signal?: AbortSignal;
   userId: number;
   username: string;
   role: string;

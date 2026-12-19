@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { env } from "./env";
 import { logger } from "./logger";
@@ -127,7 +128,7 @@ async function fetchWithRetry(
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (deadline?.aborted) throw deadline.reason;
     try {
-      const requestSignal = options.signal ?? AbortSignal.timeout(15_000);
+      const requestSignal = options.signal ?? deadline ?? AbortSignal.timeout(15_000);
       const fetchOptions: RequestInit = {
         ...options,
         cache: "no-store",
@@ -144,7 +145,7 @@ async function fetchWithRetry(
         logger.warn({ module: "baserow", action: "FETCH_RETRY", status: "FAILED", durationMs, message: `Retrying Baserow request: ${response.status} on ${url}` });
         const retryAfter = Number(response.headers.get("retry-after"));
         const delay = retryAfter > 0 ? Math.min(3_000, retryAfter * 1_000) : 500 * Math.pow(2, attempt);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await sleep(delay, undefined, { signal: deadline });
         continue;
       }
 
@@ -157,7 +158,7 @@ async function fetchWithRetry(
       if (isRead && attempt < retries && !deadline?.aborted) {
         logger.warn({ module: "baserow", action: "FETCH_RETRY", status: "FAILED", error: lastError, message: `Retrying Baserow request on error for ${url}` });
         const delay = 500 * Math.pow(2, attempt);
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        await sleep(delay, undefined, { signal: deadline });
         continue;
       }
       break;
